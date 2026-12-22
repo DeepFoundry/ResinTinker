@@ -3,7 +3,7 @@
 # Update _tag (and pkgver, with "-" replaced by "_") and sha256sums for a new release.
 
 pkgname=resintinker
-_tag=0.1.0-alpha.5
+_tag=0.1.0-alpha.6
 pkgver=${_tag//-/_}
 _srcname=ResinTinker-$_tag # top directory of GitHub's source archive
 pkgrel=1
