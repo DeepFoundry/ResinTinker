@@ -322,7 +322,8 @@ QJsonObject supportPlateToJson(const core::SupportPlate& p)
             {QStringLiteral("raftThickness"), p.raftThickness},
             {QStringLiteral("raftMargin"), p.raftMargin},
             {QStringLiteral("raftChamfer"), p.raftChamfer},
-            {QStringLiteral("lift"), p.lift}};
+            {QStringLiteral("lift"), p.lift},
+            {QStringLiteral("raftGap"), p.raftGap}};
 }
 
 core::SupportPlate supportPlateFromJson(const QJsonObject& o)
@@ -334,6 +335,7 @@ core::SupportPlate supportPlateFromJson(const QJsonObject& o)
     p.raftMargin = o.value(QStringLiteral("raftMargin")).toDouble(p.raftMargin);
     p.raftChamfer = o.value(QStringLiteral("raftChamfer")).toDouble(p.raftChamfer);
     p.lift = o.value(QStringLiteral("lift")).toDouble(p.lift);
+    p.raftGap = o.value(QStringLiteral("raftGap")).toDouble(p.raftGap);
     p.clamp();
     return p;
 }

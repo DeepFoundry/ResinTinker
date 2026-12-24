@@ -132,11 +132,15 @@ struct SupportPlate
     // undercut), limited so it still extends kMinRaftFoot beyond the support bases.
     double raftChamfer = 1.0;
     static constexpr double kMinRaftFoot = 0.5;
-    double lift = 5.0;          // mm between the raft top and the lowest point of a supported model
+    // mm between the raft top and the lowest point of a supported model; 0: the model stands on the plate
+    // (zero elevation) and a merged raft keeps `raftGap` away from it in the slice.
+    double lift = 5.0;
+    double raftGap = 1.0; // mm between a model standing on the plate and its merged raft
 
     [[nodiscard]] double raftTop() const { return raft ? raftThickness : 0.0; }
+    [[nodiscard]] bool modelOnPlate() const { return lift <= 0.0; }
     // Elevation of a model's lowest point for supported models.
-    [[nodiscard]] double modelElevation() const { return raftTop() + lift; }
+    [[nodiscard]] double modelElevation() const { return modelOnPlate() ? 0.0 : raftTop() + lift; }
     void clamp();
     bool operator==(const SupportPlate&) const = default;
 };

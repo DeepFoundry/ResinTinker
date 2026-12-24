@@ -446,7 +446,20 @@ Pane {
                        HoverHandler { id: chamferHover }
                        onCommitted: v => Supports.setPlateValue("raftChamfer", v) }
             ValueRow { label: qsTr("Model lift"); value: Supports.lift
+                       objectName: "liftRow"
+                       ToolTip.visible: liftHover.hovered
+                       ToolTip.delay: 500
+                       ToolTip.text: qsTr("Height of a supported model above the raft. 0: the model stands on the plate; a merged raft keeps the raft gap away from it.")
+                       HoverHandler { id: liftHover }
                        onCommitted: v => Supports.setPlateValue("lift", v) }
+            ValueRow { label: qsTr("Raft gap"); value: Supports.raftGap
+                       objectName: "raftGapRow"
+                       enabled: Supports.raft && Supports.raftMerged && Supports.lift <= 0
+                       ToolTip.visible: gapHover.hovered
+                       ToolTip.delay: 500
+                       ToolTip.text: qsTr("With model lift 0 and a merged raft: distance between the model and the raft, so the raft does not grow into the model.")
+                       HoverHandler { id: gapHover }
+                       onCommitted: v => Supports.setPlateValue("raftGap", v) }
             }
 
             Label {

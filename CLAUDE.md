@@ -156,7 +156,8 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   `qml/PrinterManager.qml`, `qml/SlicePanel.qml`.
 - `src/core/slicer.hpp` — slicing (world-space triangles, per-layer buckets, scanline nonzero winding, size
   compensation as a second pass over capsules around the outline segments merged with `LayerImage::maxOf`/`minusOf`, coverage
-  AA, thread pool, stop token); `layerimage.hpp` — RLE layers; `printstats.hpp` — time/volume (`elapsedSeconds`: time to each layer). App:
+  AA, thread pool, stop token; `SliceObject::Role` Raft objects (a merged raft) cut back from models by `raftGapMm` for lift 0, bases kept);
+  `layerimage.hpp` — RLE layers; `printstats.hpp` — time/volume (`elapsedSeconds`: time to each layer). App:
   `SliceController` (QML `Slicing`: job, outdated fingerprint, stats, `layerInfo` with the time to a layer; `autoSlice`
   bound to the Slice mode: debounced slicing when not current, `held` after a cancel/failure; `adopt()` takes the
   island check's slice (and islands) with the same fingerprint, and the check reuses a current Slice result and its
@@ -177,7 +178,7 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   `<cache>/uvtools`, keeps 10), `src/app/externaltools.h` (UVtools locator, detached start), path in
   `Preferences.uvtoolsPath` (`tools/uvtoolsPath`, Preferences → External tools, `qml/ToolsPage.qml`).
 - `src/core/bvh.hpp` — BVH ray casts (cache per mesh, built in workers); `support.hpp` — supports (tips in mesh
-  coordinates on `SceneObject::supports`, plate raft/lift in `SceneState::plate`), geometry (columns,
+  coordinates on `SceneObject::supports`, plate raft/lift in `SceneState::plate`; lift 0 keeps the model on the plate, a merged raft keeps a gap in the slice), geometry (columns,
   model-to-model, bridges, raft with a signed chamfer, cross braces per model (`planBraces`/`buildBraces`, built with the raft); trees: trunk top stored apart from the contact point and shared with the main tip's cone end, branches with node depths,
   `planBranch` for E, steep flags), validity and picking by part; `buildSupportChunk` + `buildRaft` for incremental
   rebuilds. `src/settings/supportprofilestore.hpp` — support profiles.
@@ -220,7 +221,8 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   (`project::ProjectSummary`) on save.
 - `src/app/processstats.h` — the app's memory and CPU use for the performance overlay (`qml/PerfOverlay.qml`, F12;
   GPU time from RHI timestamps, enabled on the window in `main()`).
-- `src/app` — Qt Quick application, `QQuickRhiItem` viewport, shaders, QML. `SceneController` (QML `Scene`)
+- `src/app` — Qt Quick application, `QQuickRhiItem` viewport, shaders (octahedral face normals as a second vertex buffer from
+  `core::packedVertexNormals`), QML. `SceneController` (QML `Scene`)
   owns the scene, file loading and the model list; `TransformController` (QML `Transform`) edits the single selected
   model. QML singletons are created in `main()` and must not be default-constructible (QML would otherwise
   construct its own instance instead of calling `create()`). Common panel (right): `qml/ScenePanel.qml`; side panels collapse via `qml/SidePanel.qml`; mode panels (left):

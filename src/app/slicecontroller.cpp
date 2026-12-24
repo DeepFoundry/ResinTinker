@@ -420,11 +420,25 @@ core::SliceInput SliceController::makeInput(bool withSupports) const
     }
     if (withSupports) {
         if (SupportController* s = SupportController::instance()) {
-            for (auto& mesh : s->sliceMeshes()) {
+            std::vector<std::shared_ptr<const core::Mesh>> rafts;
+            for (auto& mesh : s->sliceMeshes(&rafts)) {
                 core::SliceObject so;
                 so.mesh = std::move(mesh);
+                so.role = core::SliceObject::Role::Support;
                 in.objects.push_back(std::move(so));
             }
+            // A model standing on the plate (no lift): a merged raft (one outline around all bases, which can
+            // reach under the model) keeps the raft gap away from it in the slice. Separate pads are never cut:
+            // their distance to the model is a matter of where the supports stand.
+            const core::SupportPlate& plate = m_scene->scene().plate();
+            const bool cut = plate.modelOnPlate() && plate.raftMerged;
+            for (auto& mesh : rafts) {
+                core::SliceObject so;
+                so.mesh = std::move(mesh);
+                so.role = cut ? core::SliceObject::Role::Raft : core::SliceObject::Role::Support;
+                in.objects.push_back(std::move(so));
+            }
+            in.raftGapMm = cut ? plate.raftGap : 0.0;
         }
     }
     return in;
@@ -442,7 +456,7 @@ SliceController::Fingerprint SliceController::fingerprint() const
     }
     const core::SupportPlate& plate = m_scene->scene().plate();
     f.numbers.insert(f.numbers.end(), {double(plate.raft), double(plate.raftMerged), plate.raftThickness,
-                                       plate.raftMargin, plate.raftChamfer, plate.lift});
+                                       plate.raftMargin, plate.raftChamfer, plate.lift, plate.raftGap});
     f.numbers.insert(f.numbers.end(), {double(in.resolutionX), double(in.resolutionY), in.screenWidthMm,
                                        in.screenDepthMm, in.layerHeightMm, double(in.antiAliasing)});
     // Size compensation; the bottom layer count only matters with an elephant foot compensation.

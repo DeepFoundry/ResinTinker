@@ -558,7 +558,8 @@ std::vector<SupportController::DisplayItem> SupportController::displayItems()
     return items;
 }
 
-std::vector<std::shared_ptr<const core::Mesh>> SupportController::sliceMeshes()
+std::vector<std::shared_ptr<const core::Mesh>> SupportController::sliceMeshes(
+    std::vector<std::shared_ptr<const core::Mesh>>* rafts)
 {
     std::vector<std::shared_ptr<const core::Mesh>> out;
     const auto& objects = m_scene->scene().objects();
@@ -580,10 +581,11 @@ std::vector<std::shared_ptr<const core::Mesh>> SupportController::sliceMeshes()
                     }
                 }
             }
-            for (const auto& m : {c->raft, c->braces}) {
-                if (m && !m->empty()) {
-                    out.push_back(m);
-                }
+            if (c->raft && !c->raft->empty()) {
+                (rafts ? *rafts : out).push_back(c->raft);
+            }
+            if (c->braces && !c->braces->empty()) {
+                out.push_back(c->braces);
             }
         }
     }
@@ -1145,6 +1147,10 @@ double SupportController::raftChamfer() const
 {
     return m_scene->scene().plate().raftChamfer;
 }
+double SupportController::raftGap() const
+{
+    return m_scene->scene().plate().raftGap;
+}
 double SupportController::lift() const
 {
     return m_scene->scene().plate().lift;
@@ -1183,6 +1189,8 @@ void SupportController::setPlateValue(const QString& key, double value)
         p.raftChamfer = value;
     } else if (key == QLatin1String("lift")) {
         p.lift = value;
+    } else if (key == QLatin1String("raftGap")) {
+        p.raftGap = value;
     } else {
         return;
     }

@@ -416,6 +416,7 @@ void SupportPlate::clamp()
     c(raftMargin, 0.0, 20.0);
     c(raftChamfer, -10.0, 10.0);
     c(lift, 0.0, 50.0);
+    c(raftGap, 0.0, 10.0);
 }
 
 bool isZRotationOrIdentity(const Mat3d& before, const Mat3d& after)

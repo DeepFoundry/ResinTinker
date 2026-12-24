@@ -112,6 +112,29 @@ TEST(Support, ZRotationDetection)
     EXPECT_FALSE(core::isZRotationOrIdentity(id, core::Mat3d::scale({-1, 1, 1}))); // mirror
 }
 
+TEST(Support, ZeroLiftKeepsTheModelOnThePlate)
+{
+    core::SupportPlate plate;
+    plate.raftThickness = 1.0;
+    plate.lift = 3.0;
+    EXPECT_DOUBLE_EQ(plate.modelElevation(), 4.0);
+    plate.lift = 0.0;
+    EXPECT_TRUE(plate.modelOnPlate());
+    EXPECT_DOUBLE_EQ(plate.modelElevation(), 0.0) << "lift 0 with a raft: on the plate, not on the raft";
+    plate.raft = false;
+    EXPECT_DOUBLE_EQ(plate.modelElevation(), 0.0);
+
+    Fixture f;
+    plate.raft = true;
+    f.scene.setSupportPlate(plate);
+    const auto id = f.scene.add(f.sphere, "s", core::ModelUnit::Millimeter, 5);
+    ASSERT_TRUE(f.scene.addSupport(id, f.supportAt({0.3, 0.2, -50}, {0, 0, 1})));
+    EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 0.0);
+    plate.lift = 2.0;
+    f.scene.setSupportPlate(plate);
+    EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 3.0);
+}
+
 TEST(Support, FirstSupportLiftsAndUndoRemoves)
 {
     Fixture f;

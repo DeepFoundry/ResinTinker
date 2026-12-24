@@ -59,6 +59,7 @@ class SupportController : public QObject
     Q_PROPERTY(double raftMargin READ raftMargin NOTIFY plateChanged)
     Q_PROPERTY(double raftChamfer READ raftChamfer NOTIFY plateChanged)
     Q_PROPERTY(double lift READ lift NOTIFY plateChanged)
+    Q_PROPERTY(double raftGap READ raftGap NOTIFY plateChanged)
 
 public:
     SupportController(const QString& profileDirectory, SceneController* scene, QObject* parent = nullptr);
@@ -107,6 +108,7 @@ public:
     double raftThickness() const;
     double raftMargin() const;
     double raftChamfer() const;
+    double raftGap() const;
     double lift() const;
 
     Q_INVOKABLE void toggleTool(); // Tab: Place -> Edit -> Free edit -> Place
@@ -175,7 +177,9 @@ public:
     // Support meshes to draw (empty while BVHs are being prepared).
     std::vector<DisplayItem> displayItems();
     // Valid supports and rafts of all models for slicing (builds missing BVHs synchronously).
-    std::vector<std::shared_ptr<const resintinker::core::Mesh>> sliceMeshes();
+    // `rafts` given: the raft meshes go there instead (sliced with SliceObject::Role::Raft).
+    std::vector<std::shared_ptr<const resintinker::core::Mesh>>
+    sliceMeshes(std::vector<std::shared_ptr<const resintinker::core::Mesh>>* rafts = nullptr);
     resintinker::core::BvhCache& bvhs() { return m_bvhs; }
     // Placed objects with BVHs; nullopt (and a background build started) while some BVH is missing.
     std::optional<std::vector<resintinker::core::PlacedObject>> placed(bool block = false);
