@@ -4,6 +4,7 @@
 // G = object id (0 = nothing hit, from the cleared target).
 layout(location = 0) in vec3 vViewPos;
 layout(location = 1) in float vWorldZ;
+layout(location = 2) flat in vec4 vViewNormal; // unused here; matches mesh.vert
 
 layout(std140, binding = 0) uniform Uniforms {
     mat4 mvp;
@@ -13,6 +14,7 @@ layout(std140, binding = 0) uniform Uniforms {
     vec4 overhang; // unused here; keeps the block identical to mesh.vert (GL links them)
     vec4 clip;
     vec4 zRow;
+    mat4 normalMatrix; // unused here
 } u;
 
 layout(location = 0) out vec4 fragColor;

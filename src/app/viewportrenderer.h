@@ -69,6 +69,7 @@ private:
     {
         std::shared_ptr<const resintinker::core::Mesh> mesh;
         std::unique_ptr<QRhiBuffer> vbuf;
+        std::unique_ptr<QRhiBuffer> nbuf; // packed face normals, one per vertex (core::packedVertexNormals)
         quint32 vertexCount = 0;
         bool uploaded = false;
     };

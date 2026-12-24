@@ -36,3 +36,14 @@ TEST(StlPerf, ReadOneMillionTriangleBinary)
     RecordProperty("read_ms", std::to_string(ms));
     std::printf("[ perf ] readStl: %zu triangles in %.1f ms\n", src.triangleCount(), ms);
 }
+
+TEST(StlPerf, PackedNormalsOneMillionTriangles)
+{
+    const Mesh src = resintinker::test::makeSphere(1'000'000);
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto normals = packedVertexNormals(src);
+    const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_EQ(normals.size(), src.triangleCount() * 3);
+    RecordProperty("normals_ms", std::to_string(ms));
+    std::printf("[ perf ] packedVertexNormals: %zu triangles in %.1f ms\n", src.triangleCount(), ms);
+}
