@@ -7,7 +7,12 @@ Product principles, scope and stack live in `openspec/config.yaml` — read it b
 
 - Spec-driven via OpenSpec: `/opsx:propose` → user reviews → `/opsx:apply` → `/opsx:archive`.
 - Current behavior is described in `openspec/specs/`; in-flight work in `openspec/changes/`.
-- One OpenSpec change = one branch = one PR. Conventional Commits.
+- Branches per version, not per change: `release/<version>` from `main` (e.g. `release/0.1.0-alpha.7`) holds
+  several OpenSpec changes, each as its own commits (propose, implementation, archive). Open a draft PR to `main`
+  early and push in batches; before the release it leaves draft, is merged with a merge commit (not squash), tagged
+  and built. Urgent fixes while the version branch is unfinished: `hotfix/<name>` from `main`, then merge `main`
+  back into the version branch. Conventional Commits.
+- Run both full suites locally before every push.
 - Never install system packages or change global config without asking the user first.
 - The OpenSpec CLI version is pinned in `mise.toml`.
 
