@@ -4,13 +4,15 @@
 Left panel View block: per-category visibility and transparency of models, plate, raft and support parts, view commands and SpaceMouse status; display only.
 
 ## Requirements
+
 ### Requirement: View block
 The left panel SHALL contain a View block with a row per display category — Models, Plate (grid and build volume
 outline), Raft, Support stems (stems, joints, bases and model-to-model ends), Support tips and Drain holes — each with a
 three-state switch: visible, semi-transparent or hidden. The block SHALL provide one transparency slider (opacity
 of semi-transparent categories, 10–90 %, default 35 %), an Overhangs switch with an angle (in the Supports mode,
 highlight downward model faces whose slope from the horizontal is below the angle, as in PrusaSlicer's support
-threshold; on by default, 45°, 10–80°), an
+threshold; on by default, 45°, 10–80°; the slope SHALL come from each face's exact normal, so long thin
+triangles are tinted like the rest of their face, and faces within 0.1° of the angle SHALL NOT be tinted), an
 Islands switch (automatic island check; on by default) with the minimum island size in pixels (smaller regions are
 ignored as anti-aliasing specks; default 2, 1–100), a
 Trapped resin switch (automatic closed-cavity check in the Hollow mode; on by default), a Section under the cursor
@@ -32,6 +34,14 @@ The settings SHALL apply immediately and persist between runs; they SHALL NOT be
 #### Scenario: Overhang highlight
 - **WHEN** Overhangs is on with 45° in the Supports mode
 - **THEN** the bottom of a sphere is tinted, its sides above the 45° line and its top are not, and no vertex buffer is uploaded
+
+#### Scenario: Thin triangles in a face looking up
+- **WHEN** Overhangs is on and a model's top face is made of long thin triangles (0.00005 mm wide, 6 mm long)
+- **THEN** none of them is tinted
+
+#### Scenario: Face at the angle
+- **WHEN** Overhangs is on with 45° and a model has a 45° chamfer made of many triangles
+- **THEN** none of its triangles is tinted
 
 #### Scenario: Minimum island size
 - **WHEN** the user raises the minimum island size from 2 to 20 pixels
