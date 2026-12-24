@@ -1741,7 +1741,11 @@ void runProjectSelfTest(QQuickWindow* window, SceneController* scene, ResinContr
                 c->expect(ok, QStringLiteral("bundle saved: %1").arg(project->message()));
                 c->expect(QFileInfo(bundle).size() > 100000,
                           QStringLiteral("bundle holds the model (%1 bytes)").arg(QFileInfo(bundle).size()));
-                c->expect(project->filePath() == projectA, QStringLiteral("bundle keeps the project's file"));
+                c->expect(QFileInfo(project->filePath()) == QFileInfo(bundle),
+                          QStringLiteral("the bundle becomes the project's file (%1)").arg(project->filePath()));
+                c->expect(!project->modified(), QStringLiteral("not modified after saving the bundle"));
+                c->expect(!scene->scene().objects().empty() && scene->scene().objects()[0].source->embedded(),
+                          QStringLiteral("the model is embedded after saving the bundle"));
             });
     });
     // 4. Reopen: placement and resin edits restored.

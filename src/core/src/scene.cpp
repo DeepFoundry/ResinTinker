@@ -115,12 +115,21 @@ void Scene::replaceAll(std::vector<SceneObject> objects, SupportPlate plate)
 
 bool Scene::replaceSource(const ModelSource* from, std::shared_ptr<const ModelSource> to)
 {
+    return replaceSources({{from, std::move(to)}});
+}
+
+bool Scene::replaceSources(
+    const std::vector<std::pair<const ModelSource*, std::shared_ptr<const ModelSource>>>& replacements)
+{
     SceneState next = m_history.current();
     bool changed = false;
     for (SceneObject& o : next.objects) {
-        if (o.source.get() == from && from != nullptr) {
-            o.source = to;
-            changed = true;
+        for (const auto& [from, to] : replacements) {
+            if (o.source.get() == from && from != nullptr) {
+                o.source = to;
+                changed = true;
+                break;
+            }
         }
     }
     if (changed) {

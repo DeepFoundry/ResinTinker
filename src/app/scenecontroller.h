@@ -162,6 +162,9 @@ public:
     void resolveMissing(int row, LoadedModel model);
     void replaceSource(const resintinker::core::ModelSource* from,
                        std::shared_ptr<const resintinker::core::ModelSource> to);
+    void replaceSources(const std::vector<std::pair<const resintinker::core::ModelSource*,
+                                                    std::shared_ptr<const resintinker::core::ModelSource>>>&
+                            replacements);
     // Supports changed the scene through scene() (SupportController): refresh the list and notify.
     void supportsEdited() { sceneChanged(false); }
 signals:

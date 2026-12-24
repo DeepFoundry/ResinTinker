@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace resintinker::core {
@@ -113,6 +114,9 @@ public:
     void replaceAll(std::vector<SceneObject> objects, SupportPlate plate = {});
     // Points every object using `from` to `to` (embed / link); one history step.
     bool replaceSource(const ModelSource* from, std::shared_ptr<const ModelSource> to);
+    // Several replacements (e.g. a bundle embedding every model); one history step.
+    bool replaceSources(
+        const std::vector<std::pair<const ModelSource*, std::shared_ptr<const ModelSource>>>& replacements);
     // The current state (for "modified since saved" comparisons).
     [[nodiscard]] const SceneState& state() const { return m_history.current(); }
     // Duplicates the given objects (same rotation, scale, unit), each at a free spot; selects the copies.

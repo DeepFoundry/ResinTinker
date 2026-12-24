@@ -431,6 +431,14 @@ void SceneController::replaceSource(const core::ModelSource* from,
     }
 }
 
+void SceneController::replaceSources(
+    const std::vector<std::pair<const core::ModelSource*, std::shared_ptr<const core::ModelSource>>>& replacements)
+{
+    if (m_scene.replaceSources(replacements)) {
+        sceneChanged(false);
+    }
+}
+
 void SceneController::removeAt(int row)
 {
     if (isMissingRow(row)) {
