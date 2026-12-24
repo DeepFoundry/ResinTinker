@@ -125,6 +125,9 @@ ViewportItem::ViewportItem(QQuickItem* parent) : QQuickRhiItem(parent)
         m_viewSettings = prefs->view();
         connect(prefs, &Preferences::viewChanged, this, [this, prefs] {
             m_viewSettings = prefs->view();
+            if (!m_viewSettings.spaceMouseCamera) {
+                stopSpaceMouse(); // Camera block: SpaceMouse off
+            }
             update(); // next frame; no item rebuild, no upload
         });
     }
@@ -830,6 +833,12 @@ void ViewportItem::mouseMoveEvent(QMouseEvent* event)
         event->accept();
         return;
     }
+    if (!m_viewSettings.mouseCamera) {
+        // Camera block: Mouse off. Drags do not move the camera, and the press stays a click however the cursor
+        // moves (placing supports while flying with the SpaceMouse).
+        event->accept();
+        return;
+    }
     constexpr double kClickSlopPx = 4.0;
     if (!m_movedSincePress && QLineF(m_pressPos, event->position()).length() >= kClickSlopPx) {
         m_movedSincePress = true;
@@ -918,6 +927,10 @@ void ViewportItem::mouseDoubleClickEvent(QMouseEvent* event)
 {
     // Qt sends press, release, press, double-click, release: both clicks select as usual (the same model),
     // the pivot pick runs after the selection pick.
+    if (!m_viewSettings.mouseCamera) {
+        event->accept(); // Camera block: Mouse off, no orbit center change
+        return;
+    }
     if (event->button() == Qt::RightButton && m_navSettings.doubleClickPivot) {
         // Reset the orbit center: selected models' center, or the plate center without a selection.
         core::Vec3 center{0.0f, 0.0f, 0.0f};
@@ -1354,7 +1367,7 @@ void ViewportItem::onSpaceMouseMotion(const input::SpaceMouseState& state)
 {
     m_smRaw = {state.tx, state.ty, state.tz, state.rx, state.ry, state.rz};
     emit spaceMouseAxesChanged();
-    if (!window() || !window()->isActive()) {
+    if (!window() || !window()->isActive() || !m_viewSettings.spaceMouseCamera) {
         stopSpaceMouse();
         return;
     }
@@ -1370,7 +1383,7 @@ void ViewportItem::onSpaceMouseMotion(const input::SpaceMouseState& state)
 
 void ViewportItem::onSpaceMouseButton(int index, bool pressed)
 {
-    if (!pressed || !window() || !window()->isActive()) {
+    if (!pressed || !window() || !window()->isActive() || !m_viewSettings.spaceMouseCamera) {
         return;
     }
     if (index == 0) {

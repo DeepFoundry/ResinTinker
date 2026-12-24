@@ -48,6 +48,7 @@ qt_add_qml_module(resintinker
         qml/SegmentButton.qml
         qml/ScenePanel.qml
         qml/ViewBlock.qml
+        qml/CameraBlock.qml
         qml/LayerRangeSlider.qml
         qml/ViewCube.qml
         qml/SidePanel.qml

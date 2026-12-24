@@ -32,6 +32,9 @@ struct ViewSettings
     int islandMinPixels = 2;     // smaller regions are ignored
     bool trapped = true;         // automatic closed-cavity check in the Hollow mode
     bool cursorSection = true;   // section outline and area at the hovered height
+    bool mouseCamera = true;      // Camera block: the mouse moves the camera (drags, double-click orbit center)
+    bool spaceMouseCamera = true; // Camera block: the SpaceMouse moves the camera
+    bool avoidCrossing = true;    // Place tool: move or flag supports crossing others (ui/supportAvoidCrossing)
     // Collapsed sections of the Supports panel ("tip", "stem", "base", "bracing", "raft"); stored as
     // ui/supportCollapsed.
     std::vector<std::string> supportCollapsed;
