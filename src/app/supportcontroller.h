@@ -208,13 +208,15 @@ private:
     // Geometry per object in chunks of kChunk supports: an edit rebuilds only the chunks whose supports (or
     // selection) changed, and the GPU re-uploads only their meshes (openspec add-tree-supports, D2).
     static constexpr std::size_t kChunk = 64;
+    static constexpr double kCrossingClearance = 0.2; // mm between a new support and others (Avoid crossing)
     struct Chunk
     {
         std::vector<resintinker::core::Support> supports;
         std::vector<resintinker::core::SupportId> selected;
+        std::vector<resintinker::core::SupportId> flaggedIds;
         resintinker::core::SupportId active = 0;
         std::shared_ptr<const resintinker::core::Mesh> tips, stems, selectedTips, selectedStems, activeTips,
-            activeStems, steep, invalid;
+            activeStems, steep, invalid, flagged;
         std::vector<resintinker::core::BuiltSupport> built;
         std::size_t invalidCount = 0, steepCount = 0;
     };
@@ -237,6 +239,9 @@ private:
     std::optional<std::pair<resintinker::core::ObjectId, resintinker::core::SupportPick>>
     pickAny(resintinker::core::Vec3d origin, resintinker::core::Vec3d dir);
     void onSceneChanged();
+    // Placed supports that cross another one (Avoid crossing found no room): drawn red until they no longer cross.
+    std::vector<std::pair<resintinker::core::ObjectId, resintinker::core::SupportId>> m_flagged;
+    void pruneFlags();
     void setMessage(const QString& text);
     void setSelection(std::vector<std::pair<resintinker::core::ObjectId, resintinker::core::SupportId>> s);
     void loadProfile(const QString& id);

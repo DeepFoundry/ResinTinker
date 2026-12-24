@@ -655,7 +655,8 @@ BranchPlan planBranch(const Support& s, const SupportTip& tip, const PlacedObjec
 
 SupportGeometry buildSupportChunk(const PlacedObject& self, const std::vector<PlacedObject>& objects,
                                   const SupportPlate& plate, std::size_t first, std::size_t count,
-                                  const std::vector<SupportId>& selectedIds, SupportId activeId)
+                                  const std::vector<SupportId>& selectedIds, SupportId activeId,
+                                  const std::vector<SupportId>& flaggedIds)
 {
     SupportGeometry g;
     if (!self.object || !self.object->supports) {
@@ -664,11 +665,11 @@ SupportGeometry buildSupportChunk(const PlacedObject& self, const std::vector<Pl
     const auto& all = self.object->supports->supports;
     first = std::min(first, all.size());
     const std::size_t last = std::min(all.size(), first + count);
-    std::vector<float> tips, stems, invalid, selTips, selStems, actTips, actStems, steep;
+    std::vector<float> tips, stems, invalid, selTips, selStems, actTips, actStems, steep, flagged;
     tips.reserve((last - first) * 100 * 9);  // 96 triangles per column tip end
     stems.reserve((last - first) * 100 * 9); // 96 per stem with base
     Builder bt(tips), bv(stems), bi(invalid), bst(selTips), bss(selStems), bat(actTips), bas(actStems),
-        bsp(steep);
+        bsp(steep), bfl(flagged);
     for (std::size_t k = first; k < last; ++k) {
         const Support& s = all[k];
         BuiltSupport b = resolveSupport(s, self, objects, plate);
@@ -691,13 +692,10 @@ SupportGeometry buildSupportChunk(const PlacedObject& self, const std::vector<Pl
             const bool isActive = activeId != 0 && s.id == activeId;
             const bool isSelected =
                 !isActive && std::find(selectedIds.begin(), selectedIds.end(), s.id) != selectedIds.end();
-            emitSupport(isActive     ? bat
-                        : isSelected ? bst
-                                     : bt,
-                        isActive     ? bas
-                        : isSelected ? bss
-                                     : bv,
-                        bsp, b, s.params, plate, s.kind);
+            const bool isFlagged = std::find(flaggedIds.begin(), flaggedIds.end(), s.id) != flaggedIds.end();
+            Builder& tipOut = isFlagged ? bfl : isActive ? bat : isSelected ? bst : bt;
+            Builder& stemOut = isFlagged ? bfl : isActive ? bas : isSelected ? bss : bv;
+            emitSupport(tipOut, stemOut, bsp, b, s.params, plate, s.kind);
         }
         g.built.push_back(std::move(b));
     }
@@ -709,6 +707,7 @@ SupportGeometry buildSupportChunk(const PlacedObject& self, const std::vector<Pl
     g.activeTips = Mesh(std::move(actTips));
     g.activeStems = Mesh(std::move(actStems));
     g.steep = Mesh(std::move(steep));
+    g.flagged = Mesh(std::move(flagged));
     return g;
 }
 
@@ -948,7 +947,7 @@ Mesh SupportGeometry::validMesh() const
 {
     std::vector<float> all;
     for (const Mesh* m :
-         {&tips, &stems, &raft, &braces, &selectedTips, &selectedStems, &activeTips, &activeStems, &steep}) {
+         {&tips, &stems, &raft, &braces, &selectedTips, &selectedStems, &activeTips, &activeStems, &steep, &flagged}) {
         all.insert(all.end(), m->positions().begin(), m->positions().end());
     }
     return Mesh(std::move(all));
@@ -1049,6 +1048,269 @@ std::optional<SupportPick> pickSupport(const std::vector<BuiltSupport>& built, V
         }
     }
     return best;
+}
+
+} // namespace resintinker::core
+
+// ---------------------------------------------------------------------------------------------
+// Placement rules
+
+namespace resintinker::core {
+
+std::vector<SupportCapsule> supportCapsules(const BuiltSupport& b)
+{
+    std::vector<SupportCapsule> out;
+    // A tip cone without its last quarter at the contact (neighbouring contacts on one overhang may be close).
+    auto tip = [&](Vec3d contact, Vec3d end, double rEnd) {
+        out.push_back({contact + (end - contact) * 0.25, end, (b.contactRadius + rEnd) * 0.5});
+    };
+    if (b.kind == SupportKind::Bridge) {
+        tip(b.contactA, b.tipA, b.stemRadius);
+        tip(b.contactB, b.tipB, b.stemRadius);
+        out.push_back({b.tipA, b.tipB, b.stemRadius});
+        return out;
+    }
+    tip(b.contactA, b.tipA, b.stemRadius);
+    if (b.onModel) {
+        out.push_back({b.trunkTop, b.tipB, b.stemRadius});
+        tip(b.contactB, b.tipB, b.stemRadius);
+    } else {
+        out.push_back({b.trunkTop, b.foot, b.stemRadius});
+    }
+    for (const BuiltSupport::Branch& br : b.branches) {
+        tip(br.contact, br.end, b.branchRadius);
+        out.push_back({br.end, br.node, b.branchRadius});
+    }
+    return out;
+}
+
+double segmentDistance(Vec3d p0, Vec3d p1, Vec3d q0, Vec3d q1)
+{
+    // Closest points of two segments (Ericson, Real-Time Collision Detection 5.1.9).
+    const Vec3d d1 = p1 - p0, d2 = q1 - q0, r = p0 - q0;
+    const double a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+    constexpr double eps = 1e-12;
+    double s = 0, t = 0;
+    if (a <= eps && e <= eps) {
+        return length(p0 - q0);
+    }
+    if (a <= eps) {
+        t = std::clamp(f / e, 0.0, 1.0);
+    } else {
+        const double c = dot(d1, r);
+        if (e <= eps) {
+            s = std::clamp(-c / a, 0.0, 1.0);
+        } else {
+            const double bb = dot(d1, d2), denom = a * e - bb * bb;
+            s = denom > eps ? std::clamp((bb * f - c * e) / denom, 0.0, 1.0) : 0.0;
+            t = (bb * s + f) / e;
+            if (t < 0) {
+                t = 0;
+                s = std::clamp(-c / a, 0.0, 1.0);
+            } else if (t > 1) {
+                t = 1;
+                s = std::clamp((bb - c) / a, 0.0, 1.0);
+            }
+        }
+    }
+    return length((p0 + d1 * s) - (q0 + d2 * t));
+}
+
+SupportId crossedSupport(const BuiltSupport& b, const std::vector<BuiltSupport>& others, double clearance,
+                         SupportId self)
+{
+    const auto mine = supportCapsules(b);
+    for (const BuiltSupport& o : others) {
+        if (o.problem != SupportProblem::None || (self != 0 && o.id == self)) {
+            continue;
+        }
+        for (const SupportCapsule& c : supportCapsules(o)) {
+            for (const SupportCapsule& m : mine) {
+                if (segmentDistance(m.a, m.b, c.a, c.b) < m.r + c.r + clearance) {
+                    return o.id;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+std::vector<ContourSegment> raftLayerOutline(const std::vector<PlacedObject>& objects, const SupportPlate& plate)
+{
+    std::vector<ContourSegment> out;
+    const double top = plate.raftTop();
+    if (top <= 0) {
+        return out;
+    }
+    for (const PlacedObject& o : objects) {
+        if (!o.object || !o.object->mesh) {
+            continue;
+        }
+        for (const double z : {top * 0.25, top * 0.75}) {
+            sliceContours(*o.object->mesh, o.linear, o.translation, z, out);
+        }
+    }
+    return out;
+}
+
+double outlineDistance(const std::vector<ContourSegment>& outline, Vec2d p)
+{
+    double best = std::numeric_limits<double>::infinity();
+    int winding = 0; // per section plane the outlines are closed; both planes counted (inside: nonzero)
+    for (const ContourSegment& s : outline) {
+        const double ax = s.a.x - p.x, ay = s.a.y - p.y, bx = s.b.x - p.x, by = s.b.y - p.y;
+        const double dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+        const double t = len2 > 0 ? std::clamp(-(ax * dx + ay * dy) / len2, 0.0, 1.0) : 0.0;
+        best = std::min(best, std::hypot(ax + dx * t, ay + dy * t));
+        // Winding number of p (counter-clockwise outlines around material).
+        if (ay <= 0) {
+            if (by > 0 && ax * by - bx * ay > 0) {
+                ++winding;
+            }
+        } else if (by <= 0 && ax * by - bx * ay < 0) {
+            --winding;
+        }
+    }
+    return winding != 0 ? 0.0 : best;
+}
+
+double padReach(const SupportParams& params, const SupportPlate& plate)
+{
+    return params.baseDiameter * 0.5 + plate.raftMargin + std::max(0.0, plate.raftChamfer);
+}
+
+PlacementResult placeSupport(const Support& s, const PlacedObject& self, const std::vector<PlacedObject>& objects,
+                             const SupportPlate& plate, const PlacementRules& rules)
+{
+    PlacementResult res;
+    res.support = s;
+    const bool padRule = rules.outline && !rules.outline->empty() && plate.raft && !plate.raftMerged &&
+                         plate.modelOnPlate();
+    const double reach = padReach(s.params, plate);
+    res.built = resolveSupport(s, self, objects, plate);
+    // Only supports near the contact can be crossed by any trunk position tried below; their capsules are computed
+    // once.
+    struct Near
+    {
+        SupportId id;
+        SupportCapsule cap;
+        double minZ, maxZ;
+    };
+    std::vector<Near> nearby;
+    if (rules.others) {
+        const double angle = std::clamp(s.params.maxBranchAngle, 0.0, 80.0) * kPiD / 180.0;
+        const double region = s.params.tipLength * 3.0 * std::tan(angle) + s.params.tipLength + s.params.stemDiameter +
+                              rules.clearance + 1.0;
+        const Vec3d c = res.built.contactA;
+        for (const BuiltSupport& o : *rules.others) {
+            if (o.problem != SupportProblem::None) {
+                continue;
+            }
+            for (const SupportCapsule& cap : supportCapsules(o)) {
+                const Vec3d a{cap.a.x, cap.a.y, 0}, b{cap.b.x, cap.b.y, 0};
+                if (segmentDistance(a, b, {c.x, c.y, 0}, {c.x, c.y, 0}) < region + cap.r) {
+                    nearby.push_back({o.id, cap, std::min(cap.a.z, cap.b.z) - cap.r, std::max(cap.a.z, cap.b.z) + cap.r});
+                }
+            }
+        }
+    }
+    auto crossing = [&](const BuiltSupport& b) -> SupportId {
+        if (nearby.empty()) {
+            return 0;
+        }
+        for (const SupportCapsule& m : supportCapsules(b)) {
+            const double lo = std::min(m.a.z, m.b.z) - m.r - rules.clearance;
+            const double hi = std::max(m.a.z, m.b.z) + m.r + rules.clearance;
+            for (const Near& n : nearby) {
+                if (n.maxZ < lo || n.minZ > hi) {
+                    continue;
+                }
+                if (segmentDistance(m.a, m.b, n.cap.a, n.cap.b) < m.r + n.cap.r + rules.clearance) {
+                    return n.id;
+                }
+            }
+        }
+        return 0;
+    };
+    double bestPadGap = -std::numeric_limits<double>::infinity();
+    auto padTooClose = [&](const BuiltSupport& b) {
+        if (!padRule || b.kind != SupportKind::Column || b.onModel) {
+            return false;
+        }
+        const double gap = outlineDistance(*rules.outline, {b.foot.x, b.foot.y}) - reach;
+        bestPadGap = std::max(bestPadGap, gap);
+        return gap < plate.raftGap - 1e-9;
+    };
+    const SupportId crossedAsAsked = crossing(res.built);
+    const bool tooCloseAsAsked = padTooClose(res.built);
+    if (!crossedAsAsked && !tooCloseAsAsked) {
+        return res;
+    }
+    if (s.kind == SupportKind::Column && s.branches.empty()) {
+        // Trunk tops around the default one: drops from 3/4 to 3 tip lengths below the contact in 0.25 mm steps,
+        // rings up to the maximum angle; nearest to the default first (resolved lazily: the first that satisfies
+        // everything wins).
+        const Vec3d contact = res.built.contactA;
+        const Vec3d def = res.built.trunkTop;
+        const double angle = std::clamp(s.params.maxBranchAngle, 0.0, 80.0) * kPiD / 180.0;
+        const double step = std::max(0.2, s.params.stemDiameter * 0.5);
+        std::vector<Vec3d> candidates;
+        const double firstDrop = std::max(kMinTipDrop, s.params.tipLength * 0.75);
+        const double lastDrop = std::max(firstDrop, s.params.tipLength * 3.0);
+        for (double drop = firstDrop; drop <= lastDrop + 1e-9; drop += 0.25) {
+            const double rMax = drop * std::tan(angle) + 1e-9;
+            for (double r = 0; r <= rMax; r += step) {
+                const int n = r < 1e-9 ? 1 : 16;
+                for (int i = 0; i < n; ++i) {
+                    const double a = 2.0 * kPiD * i / n;
+                    candidates.push_back({contact.x + r * std::cos(a), contact.y + r * std::sin(a), contact.z - drop});
+                }
+            }
+        }
+        std::sort(candidates.begin(), candidates.end(), [&](Vec3d a, Vec3d b) {
+            return length(a - def) < length(b - def);
+        });
+        // A trunk top on the far side of a wall (a contact on a vertical face, a thin wall with a cavity behind it):
+        // the tip from the contact to it would pass through the model.
+        auto tipThroughModel = [&](const BuiltSupport& b) {
+            const Vec3d d = b.trunkTop - b.contactA;
+            const double len = length(d);
+            if (len < 1e-6) {
+                return false;
+            }
+            const Vec3d u = d * (1.0 / len);
+            constexpr double kEps = 0.05;
+            if (const auto hit = castRay(objects, b.contactA + u * kEps, u); hit && hit->t < len - kEps) {
+                return true;
+            }
+            // A trunk top inside the material: the first surface below it is left, not entered.
+            const auto below = castRay(objects, b.trunkTop, {0, 0, -1});
+            return below && below->worldNormal.z < 0;
+        };
+        const Mat3d inv = self.linear.inverse();
+        for (const Vec3d& c : candidates) {
+            Support moved = s;
+            moved.trunkTop = inv * (c - self.translation);
+            BuiltSupport b = resolveSupport(moved, self, objects, plate);
+            // A trunk standing on the raft stays on the raft (and one ending on a model below stays on it).
+            if (b.problem != SupportProblem::None || b.tipSteep || b.onModel != res.built.onModel ||
+                padTooClose(b) || crossing(b) || tipThroughModel(b)) {
+                continue;
+            }
+            res.status = PlacementResult::Status::Moved;
+            res.support = std::move(moved);
+            res.built = std::move(b);
+            return res;
+        }
+    }
+    if (tooCloseAsAsked) {
+        res.status = PlacementResult::Status::RaftTooClose;
+        res.bestPadGap = bestPadGap;
+    } else {
+        res.status = PlacementResult::Status::Crossing;
+        res.crossed = crossedAsAsked;
+    }
+    return res;
 }
 
 } // namespace resintinker::core

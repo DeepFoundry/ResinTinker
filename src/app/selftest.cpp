@@ -2056,6 +2056,20 @@ void runSupportSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneContr
         supports->setModelOnly(true);
         clickUp(0.6, 0.3);
         c->expect(supports->supportCount() == 4, QStringLiteral("model only: placed through the support"));
+        // 0.2 mm from the first support: Avoid crossing moves the trunk aside (or flags it without room).
+        c->expect(supports->message().contains(QStringLiteral("moved")) ||
+                      supports->message().contains(QStringLiteral("crosses")),
+                  QStringLiteral("Avoid crossing reacts: %1").arg(supports->message()));
+        if (auto* prefs = Preferences::instance()) {
+            scene->undo();
+            prefs->setSupportAvoidCrossing(false);
+            clickUp(0.6, 0.3);
+            const auto& placedObj = scene->scene().objects()[0];
+            c->expect(supports->supportCount() == 4 && supports->message().isEmpty() &&
+                          !placedObj.supports->supports.back().trunkTop,
+                      QStringLiteral("Avoid crossing off: placed straight (%1)").arg(supports->message()));
+            prefs->setSupportAvoidCrossing(true);
+        }
         supports->setModelOnly(false);
         supports->clearSelection();
         // Bridge between two points.
@@ -2465,6 +2479,81 @@ void runViewSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneControll
         }
         prefs->setViewOpacity(0.35);
         prefs->setViewCollapsed(false);
+        later(300);
+    });
+    // Camera block: Mouse off keeps the camera still under drags and double-clicks, a click with a jittery cursor
+    // still places a support, the wheel still zooms; the switches persist.
+    auto sendMouse = [=](QEvent::Type type, QPointF pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        const QPointF scenePos = viewport->mapToScene(pos);
+        QMouseEvent e(type, scenePos, window->mapToGlobal(scenePos), button, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &e);
+    };
+    auto camBefore = std::make_shared<QVariantMap>();
+    auto countBefore = std::make_shared<int>(0);
+    steps->push_back([=] {
+        c->expect((*findItem)(window->contentItem(), QStringLiteral("cameraBlock")) != nullptr &&
+                      (*findItem)(window->contentItem(), QStringLiteral("spaceMouseStatus")) != nullptr &&
+                      (*findItem)(window->contentItem(), QStringLiteral("mouseCamera")) != nullptr,
+                  QStringLiteral("Camera block with the switches and the SpaceMouse status"));
+        window->setProperty("mode", QStringLiteral("supports"));
+        supports->clearSelection();
+        prefs->setMouseCamera(false);
+        *camBefore = viewport->cameraState();
+        // Drags with each button over empty space.
+        const QPointF a(viewport->width() * 0.1, viewport->height() * 0.15);
+        for (const Qt::MouseButton b : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
+            sendMouse(QEvent::MouseButtonPress, a, b, b);
+            for (int k = 1; k <= 5; ++k) {
+                sendMouse(QEvent::MouseMove, a + QPointF(30.0 * k, 12.0 * k), Qt::NoButton, b);
+            }
+            sendMouse(QEvent::MouseButtonRelease, a + QPointF(150, 60), b, Qt::NoButton);
+        }
+        doubleClickAt(window, viewport, mid);
+        later(400);
+    });
+    steps->push_back([=] {
+        c->expect(viewport->cameraState() == *camBefore,
+                  QStringLiteral("Mouse off: drags and double-clicks leave the camera"));
+        // A click on the model with the cursor moving 8 px between press and release still selects it.
+        window->setProperty("mode", QStringLiteral("transform"));
+        scene->clearSelection();
+        *countBefore = scene->selectionCount();
+        sendMouse(QEvent::MouseButtonPress, mid, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseMove, mid + QPointF(5, 3), Qt::NoButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, mid + QPointF(8, 3), Qt::LeftButton, Qt::NoButton);
+        later(300);
+    });
+    steps->push_back([=] {
+        c->expect(scene->selectionCount() == *countBefore + 1 && viewport->cameraState() == *camBefore,
+                  QStringLiteral("Mouse off: a jittery click selects, the camera stays (%1 → %2)")
+                      .arg(*countBefore)
+                      .arg(scene->selectionCount()));
+        QWheelEvent wheel(viewport->mapToScene(mid), viewport->mapToGlobal(mid), QPoint(), QPoint(0, 120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheel);
+        later(500);
+    });
+    steps->push_back([=] {
+        c->expect(viewport->cameraState() != *camBefore, QStringLiteral("Mouse off: the wheel still zooms"));
+        prefs->setMouseCamera(true);
+        *camBefore = viewport->cameraState();
+        const QPointF a(viewport->width() * 0.1, viewport->height() * 0.15);
+        sendMouse(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+        for (int k = 1; k <= 5; ++k) {
+            sendMouse(QEvent::MouseMove, a + QPointF(30.0 * k, 12.0 * k), Qt::NoButton, Qt::LeftButton);
+        }
+        sendMouse(QEvent::MouseButtonRelease, a + QPointF(150, 60), Qt::LeftButton, Qt::NoButton);
+        later(300);
+    });
+    steps->push_back([=] {
+        c->expect(viewport->cameraState() != *camBefore, QStringLiteral("Mouse on: a drag turns the view"));
+        prefs->setSpaceMouseCamera(false);
+        prefs->setMouseCamera(false);
+        prefs->sync();
+        const auto stored = resintinker::settings::SettingsStore(prefs->fileName()).loadView();
+        c->expect(!stored.mouseCamera && !stored.spaceMouseCamera, QStringLiteral("camera switches persisted"));
+        prefs->setSpaceMouseCamera(true);
+        prefs->setMouseCamera(true);
         later(300);
     });
     (*next)();

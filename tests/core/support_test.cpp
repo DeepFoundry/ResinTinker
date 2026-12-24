@@ -978,3 +978,192 @@ TEST(Bracing, PerfTwoThousandTrunks)
     }
 #endif
 }
+
+TEST(SupportPlacement, SegmentDistance)
+{
+    EXPECT_NEAR(core::segmentDistance({0, 0, 0}, {0, 0, 10}, {1, 0, 0}, {1, 0, 10}), 1.0, 1e-12); // parallel
+    EXPECT_NEAR(core::segmentDistance({0, 0, 0}, {10, 0, 0}, {5, -5, 2}, {5, 5, 2}), 2.0, 1e-12); // crossing
+    EXPECT_NEAR(core::segmentDistance({0, 0, 0}, {1, 0, 0}, {3, 0, 0}, {4, 0, 0}), 2.0, 1e-12);   // in line
+    EXPECT_NEAR(core::segmentDistance({0, 0, 0}, {0, 0, 0}, {0, 3, 0}, {0, 3, 0}), 3.0, 1e-12);   // points
+}
+
+TEST(SupportPlacement, TrunkMovedAwayFromAnotherSupport)
+{
+    Fixture f;
+    const auto id = f.scene.add(f.sphere, "s", core::ModelUnit::Millimeter, 5);
+    ASSERT_TRUE(f.scene.addSupport(id, f.supportAt({3, 0, -50}, {0, 0, 1})));
+    auto all = f.placed();
+    const auto existing = core::buildSupportGeometry(all[0], all, f.scene.plate()).built;
+    ASSERT_EQ(existing.size(), 1u);
+
+    const core::Support s = f.supportAt({3.6, 0.1, -50}, {0, 0, 1});
+    const auto asAsked = core::resolveSupport(s, all[0], all, f.scene.plate());
+    ASSERT_EQ(asAsked.problem, core::SupportProblem::None);
+    ASSERT_NE(core::crossedSupport(asAsked, existing, 0.2), 0u) << "the test needs a crossing as asked";
+
+    core::PlacementRules rules;
+    rules.others = &existing;
+    const auto r = core::placeSupport(s, all[0], all, f.scene.plate(), rules);
+    ASSERT_EQ(r.status, core::PlacementResult::Status::Moved);
+    ASSERT_TRUE(r.support.trunkTop);
+    EXPECT_EQ(r.built.problem, core::SupportProblem::None);
+    EXPECT_FALSE(r.built.tipSteep);
+    EXPECT_EQ(core::crossedSupport(r.built, existing, 0.2), 0u);
+    EXPECT_NEAR(core::length(r.built.contactA - asAsked.contactA), 0.0, 1e-9) << "the contact stays";
+
+    // Without the rule: as asked.
+    const auto off = core::placeSupport(s, all[0], all, f.scene.plate(), {});
+    EXPECT_EQ(off.status, core::PlacementResult::Status::Ok);
+    EXPECT_FALSE(off.support.trunkTop);
+
+    // No room (a huge clearance): placed as asked, reported as crossing.
+    rules.clearance = 50;
+    const auto none = core::placeSupport(s, all[0], all, f.scene.plate(), rules);
+    EXPECT_EQ(none.status, core::PlacementResult::Status::Crossing);
+    EXPECT_EQ(none.crossed, existing[0].id);
+    EXPECT_FALSE(none.support.trunkTop);
+}
+
+TEST(SupportPlacement, PadKeepsTheRaftGapFromAModelOnThePlate)
+{
+    Fixture f;
+    core::SupportPlate plate;
+    plate.lift = 0;
+    plate.raftMerged = false;
+    plate.raftThickness = 1;
+    plate.raftMargin = 2;
+    plate.raftChamfer = 1;
+    plate.raftGap = 1.5;
+    f.scene.setSupportPlate(plate);
+    f.scene.add(f.sphere, "s", core::ModelUnit::Millimeter, 5);
+    auto all = f.placed();
+    const auto outline = core::raftLayerOutline(all, plate);
+    ASSERT_FALSE(outline.empty());
+    const core::Boundsd b = core::transformedBounds(f.sphere->positions(), all[0].linear);
+    const core::Vec2d center{(b.min.x + b.max.x) * 0.5 + all[0].translation.x,
+                             (b.min.y + b.max.y) * 0.5 + all[0].translation.y};
+    EXPECT_EQ(core::outlineDistance(outline, center), 0.0) << "inside the model's section";
+    EXPECT_GT(core::outlineDistance(outline, {center.x + 9, center.y}), 4.0);
+
+    const core::Support s = f.supportAt({center.x + 8, center.y, -50}, {0, 0, 1});
+    const double reach = core::padReach(s.params, plate);
+    const auto asAsked = core::resolveSupport(s, all[0], all, plate);
+    ASSERT_EQ(asAsked.problem, core::SupportProblem::None);
+    ASSERT_LT(core::outlineDistance(outline, {asAsked.foot.x, asAsked.foot.y}), reach + plate.raftGap)
+        << "the test needs a pad too close as asked";
+    core::PlacementRules rules;
+    rules.outline = &outline;
+    const auto r = core::placeSupport(s, all[0], all, plate, rules);
+    ASSERT_EQ(r.status, core::PlacementResult::Status::Moved);
+    EXPECT_GE(core::outlineDistance(outline, {r.built.foot.x, r.built.foot.y}), reach + plate.raftGap - 1e-9);
+    EXPECT_FALSE(r.built.onModel);
+
+    // A merged raft is cut in the slice instead: no rule.
+    core::SupportPlate merged = plate;
+    merged.raftMerged = true;
+    EXPECT_EQ(core::placeSupport(s, all[0], all, merged, rules).status, core::PlacementResult::Status::Ok);
+
+    // No position keeps a 5 mm gap: not to be placed.
+    plate.raftGap = 5;
+    const auto far = core::placeSupport(s, all[0], all, plate, rules);
+    EXPECT_EQ(far.status, core::PlacementResult::Status::RaftTooClose)
+        << "foot " << far.built.foot.x - center.x << " " << far.built.foot.y - center.y << " z " << far.built.foot.z
+        << " onModel " << far.built.onModel << " trunk top z " << far.built.trunkTop.z;    // The refusal tells the most gap this contact allows: more than the 1 mm that worked, less than 5.
+    EXPECT_GT(far.bestPadGap, 1.0);
+    EXPECT_LT(far.bestPadGap, 5.0);
+}
+
+// Square tube with a thin wall (outer half-width `o`, inner `i`, height `h`), open at both ends, on the plate.
+static std::shared_ptr<const core::Mesh> thinTube(float o, float i, float h)
+{
+    std::vector<float> p;
+    auto quad = [&](core::Vec3 a, core::Vec3 b, core::Vec3 c, core::Vec3 d) {
+        for (const core::Vec3& v : {a, b, c, a, c, d}) {
+            p.insert(p.end(), {v.x, v.y, v.z});
+        }
+    };
+    // Four sides: outer face outward, inner face toward the hole, top and bottom rims.
+    for (int k = 0; k < 4; ++k) {
+        auto rot = [k](float x, float y, float z) {
+            for (int r = 0; r < k; ++r) {
+                const float t = x;
+                x = -y;
+                y = t;
+            }
+            return core::Vec3{x, y, z};
+        };
+        quad(rot(o, -o, 0), rot(o, o, 0), rot(o, o, h), rot(o, -o, h));     // outer
+        quad(rot(i, i, 0), rot(i, -i, 0), rot(i, -i, h), rot(i, i, h));     // inner
+        quad(rot(i, -i, h), rot(o, -o, h), rot(o, o, h), rot(i, i, h));     // top rim
+        quad(rot(i, i, 0), rot(o, o, 0), rot(o, -o, 0), rot(i, -i, 0));     // bottom rim
+    }
+    return std::make_shared<const core::Mesh>(core::Mesh(std::move(p)));
+}
+
+TEST(SupportPlacement, TrunkNeverMovesBehindAThinWall)
+{
+    Fixture f;
+    core::SupportPlate plate;
+    plate.lift = 0;
+    plate.raftMerged = false;
+    plate.raftThickness = 0.5;
+    plate.raftMargin = 0.5;
+    plate.raftChamfer = 0;
+    plate.raftGap = 0.5;
+    f.scene.setSupportPlate(plate);
+    f.scene.add(thinTube(10, 9, 20), "tube", core::ModelUnit::Millimeter, 5);
+    auto all = f.placed();
+    const core::Boundsd bounds = core::transformedBounds(all[0].object->mesh->positions(), all[0].linear);
+    const core::Vec3d c{(bounds.min.x + bounds.max.x) * 0.5 + all[0].translation.x,
+                        (bounds.min.y + bounds.max.y) * 0.5 + all[0].translation.y, 0};
+    // A contact on the outer wall; a thick support outside takes every position on this side, so the only room
+    // left is behind the 1 mm wall, in the hole.
+    const core::Support s = f.supportAt({c.x + 40, c.y, 12}, {-1, 0, 0});
+    const auto asked = core::resolveSupport(s, all[0], all, plate);
+    ASSERT_EQ(asked.problem, core::SupportProblem::None);
+    core::BuiltSupport blocker = asked;
+    blocker.id = 999;
+    blocker.onModel = false;
+    blocker.stemRadius = 5;
+    blocker.contactRadius = 5;
+    blocker.trunkTop = blocker.tipA = blocker.contactA = {c.x + 15, c.y, 30};
+    blocker.foot = {c.x + 15, c.y, 0};
+    const std::vector<core::BuiltSupport> others{blocker};
+    core::PlacementRules rules;
+    rules.others = &others;
+    const auto r = core::placeSupport(s, all[0], all, plate, rules);
+    const double x = r.built.trunkTop.x - c.x;
+    EXPECT_TRUE(r.status == core::PlacementResult::Status::Crossing || x > 10.0)
+        << "status " << int(r.status) << ", trunk top x " << x << " (wall 9..10)";
+}
+
+TEST(SupportPlacement, PerfNoRoomAmongTwoThousandTrunks)
+{
+    // Worst case: every trunk position is crossed, so all candidates are tried.
+    Fixture f;
+    const auto id = f.scene.add(f.sphere, "s", core::ModelUnit::Millimeter, 5);
+    ASSERT_TRUE(f.scene.addSupport(id, f.supportAt({-3, 0, -50}, {0, 0, 1}))); // lifts the model
+    const auto all = f.placed();
+    const core::Support s = f.supportAt({3, 0, -50}, {0, 0, 1});
+    const auto asAsked = core::resolveSupport(s, all[0], all, f.scene.plate());
+    ASSERT_EQ(asAsked.problem, core::SupportProblem::None);
+    Trunks t;
+    for (int i = 0; i < 50; ++i) {
+        for (int j = 0; j < 40; ++j) {
+            t.add(asAsked.contactA.x - 25 + 1.0 * i, asAsked.contactA.y - 20 + 1.0 * j, asAsked.contactA.z + 5);
+            t.built.back().stemRadius = 0.5;
+        }
+    }
+    core::PlacementRules rules;
+    rules.others = &t.built;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto r = core::placeSupport(s, all[0], all, f.scene.plate(), rules);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("placement with no room among 2000 trunks: %.2f ms\n", ms);
+    EXPECT_EQ(r.status, core::PlacementResult::Status::Crossing);
+#if defined(NDEBUG)
+    if (!test::onCi()) {
+        EXPECT_LT(ms, 50.0);
+    }
+#endif
+}

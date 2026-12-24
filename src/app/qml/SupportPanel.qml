@@ -220,6 +220,16 @@ Pane {
                 checked: Supports.modelOnly
                 onToggled: Supports.modelOnly = checked
             }
+            CheckBox {
+                objectName: "avoidCrossing"
+                visible: Supports.tool === "place"
+                text: qsTr("Avoid crossing supports")
+                checked: Preferences.supportAvoidCrossing
+                onToggled: Preferences.supportAvoidCrossing = checked
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("When a new support would cross another one, its trunk is moved aside; without room it is placed red.")
+            }
             Label {
                 Layout.fillWidth: true
                 visible: Supports.preparing
@@ -449,15 +459,15 @@ Pane {
                        objectName: "liftRow"
                        ToolTip.visible: liftHover.hovered
                        ToolTip.delay: 500
-                       ToolTip.text: qsTr("Height of a supported model above the raft. 0: the model stands on the plate; a merged raft keeps the raft gap away from it.")
+                       ToolTip.text: qsTr("Height of a supported model above the raft. 0: the model stands on the plate, and the raft keeps the raft gap away from it.")
                        HoverHandler { id: liftHover }
                        onCommitted: v => Supports.setPlateValue("lift", v) }
             ValueRow { label: qsTr("Raft gap"); value: Supports.raftGap
                        objectName: "raftGapRow"
-                       enabled: Supports.raft && Supports.raftMerged && Supports.lift <= 0
+                       enabled: Supports.raft && Supports.lift <= 0
                        ToolTip.visible: gapHover.hovered
                        ToolTip.delay: 500
-                       ToolTip.text: qsTr("With model lift 0 and a merged raft: distance between the model and the raft, so the raft does not grow into the model.")
+                       ToolTip.text: qsTr("With model lift 0: distance between the model and the raft. A merged raft is cut back; new supports with separate pads are placed so that their pad keeps this distance.")
                        HoverHandler { id: gapHover }
                        onCommitted: v => Supports.setPlateValue("raftGap", v) }
             }
