@@ -59,6 +59,7 @@ class SupportController : public QObject
     Q_PROPERTY(double raftMargin READ raftMargin NOTIFY plateChanged)
     Q_PROPERTY(double raftChamfer READ raftChamfer NOTIFY plateChanged)
     Q_PROPERTY(double lift READ lift NOTIFY plateChanged)
+    Q_PROPERTY(double raftGap READ raftGap NOTIFY plateChanged)
 
 public:
     SupportController(const QString& profileDirectory, SceneController* scene, QObject* parent = nullptr);
@@ -107,6 +108,7 @@ public:
     double raftThickness() const;
     double raftMargin() const;
     double raftChamfer() const;
+    double raftGap() const;
     double lift() const;
 
     Q_INVOKABLE void toggleTool(); // Tab: Place -> Edit -> Free edit -> Place
@@ -175,7 +177,9 @@ public:
     // Support meshes to draw (empty while BVHs are being prepared).
     std::vector<DisplayItem> displayItems();
     // Valid supports and rafts of all models for slicing (builds missing BVHs synchronously).
-    std::vector<std::shared_ptr<const resintinker::core::Mesh>> sliceMeshes();
+    // `rafts` given: the raft meshes go there instead (sliced with SliceObject::Role::Raft).
+    std::vector<std::shared_ptr<const resintinker::core::Mesh>>
+    sliceMeshes(std::vector<std::shared_ptr<const resintinker::core::Mesh>>* rafts = nullptr);
     resintinker::core::BvhCache& bvhs() { return m_bvhs; }
     // Placed objects with BVHs; nullopt (and a background build started) while some BVH is missing.
     std::optional<std::vector<resintinker::core::PlacedObject>> placed(bool block = false);
@@ -204,13 +208,15 @@ private:
     // Geometry per object in chunks of kChunk supports: an edit rebuilds only the chunks whose supports (or
     // selection) changed, and the GPU re-uploads only their meshes (openspec add-tree-supports, D2).
     static constexpr std::size_t kChunk = 64;
+    static constexpr double kCrossingClearance = 0.2; // mm between a new support and others (Avoid crossing)
     struct Chunk
     {
         std::vector<resintinker::core::Support> supports;
         std::vector<resintinker::core::SupportId> selected;
+        std::vector<resintinker::core::SupportId> flaggedIds;
         resintinker::core::SupportId active = 0;
         std::shared_ptr<const resintinker::core::Mesh> tips, stems, selectedTips, selectedStems, activeTips,
-            activeStems, steep, invalid;
+            activeStems, steep, invalid, flagged;
         std::vector<resintinker::core::BuiltSupport> built;
         std::size_t invalidCount = 0, steepCount = 0;
     };
@@ -233,6 +239,9 @@ private:
     std::optional<std::pair<resintinker::core::ObjectId, resintinker::core::SupportPick>>
     pickAny(resintinker::core::Vec3d origin, resintinker::core::Vec3d dir);
     void onSceneChanged();
+    // Placed supports that cross another one (Avoid crossing found no room): drawn red until they no longer cross.
+    std::vector<std::pair<resintinker::core::ObjectId, resintinker::core::SupportId>> m_flagged;
+    void pruneFlags();
     void setMessage(const QString& text);
     void setSelection(std::vector<std::pair<resintinker::core::ObjectId, resintinker::core::SupportId>> s);
     void loadProfile(const QString& id);

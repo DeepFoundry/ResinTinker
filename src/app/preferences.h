@@ -83,6 +83,9 @@ class Preferences : public QObject
     Q_PROPERTY(bool viewIslands READ viewIslands WRITE setViewIslands NOTIFY viewChanged)
     Q_PROPERTY(bool viewTrapped READ viewTrapped WRITE setViewTrapped NOTIFY viewChanged)
     Q_PROPERTY(bool viewCursorSection READ viewCursorSection WRITE setViewCursorSection NOTIFY viewChanged)
+    Q_PROPERTY(bool mouseCamera READ mouseCamera WRITE setMouseCamera NOTIFY viewChanged)
+    Q_PROPERTY(bool spaceMouseCamera READ spaceMouseCamera WRITE setSpaceMouseCamera NOTIFY viewChanged)
+    Q_PROPERTY(bool supportAvoidCrossing READ supportAvoidCrossing WRITE setSupportAvoidCrossing NOTIFY viewChanged)
     Q_PROPERTY(
         int viewIslandMinPixels READ viewIslandMinPixels WRITE setViewIslandMinPixels NOTIFY viewChanged)
     // True when the current values differ from the last applied (saved) ones.
@@ -135,6 +138,12 @@ public:
     bool viewTrapped() const { return m_view.trapped; }
     bool viewCursorSection() const { return m_view.cursorSection; }
     void setViewCursorSection(bool v);
+    bool mouseCamera() const { return m_view.mouseCamera; }
+    void setMouseCamera(bool v);
+    bool spaceMouseCamera() const { return m_view.spaceMouseCamera; }
+    void setSpaceMouseCamera(bool v);
+    bool supportAvoidCrossing() const { return m_view.avoidCrossing; }
+    void setSupportAvoidCrossing(bool v);
     int viewIslandMinPixels() const { return m_view.islandMinPixels; }
     void setViewOverhangs(bool v);
     void setViewOverhangAngle(double v);

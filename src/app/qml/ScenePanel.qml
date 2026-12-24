@@ -29,6 +29,15 @@ Pane {
             onExpandedChanged: Preferences.viewCollapsed = !expanded
             ViewBlock {
                 Layout.fillWidth: true
+            }
+        }
+
+        PanelSection {
+            objectName: "cameraBlock"
+            Layout.fillWidth: true
+            title: qsTr("Camera")
+            CameraBlock {
+                Layout.fillWidth: true
                 viewport: root.viewport
                 fitAction: root.fitAction
                 resetAction: root.resetAction

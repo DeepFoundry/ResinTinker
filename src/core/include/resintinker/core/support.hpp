@@ -4,6 +4,7 @@
 // plate-wide raft/lift settings, geometry generation (closed triangle meshes, sliced together with the
 // models) and picking. Qt-free. See openspec change "add-supports".
 
+#include "resintinker/core/contours.hpp"
 #include "resintinker/core/math.hpp"
 #include "resintinker/core/mathd.hpp"
 #include "resintinker/core/mesh.hpp"
@@ -132,11 +133,15 @@ struct SupportPlate
     // undercut), limited so it still extends kMinRaftFoot beyond the support bases.
     double raftChamfer = 1.0;
     static constexpr double kMinRaftFoot = 0.5;
-    double lift = 5.0;          // mm between the raft top and the lowest point of a supported model
+    // mm between the raft top and the lowest point of a supported model; 0: the model stands on the plate
+    // (zero elevation) and a merged raft keeps `raftGap` away from it in the slice.
+    double lift = 5.0;
+    double raftGap = 1.0; // mm between a model standing on the plate and its merged raft
 
     [[nodiscard]] double raftTop() const { return raft ? raftThickness : 0.0; }
+    [[nodiscard]] bool modelOnPlate() const { return lift <= 0.0; }
     // Elevation of a model's lowest point for supported models.
-    [[nodiscard]] double modelElevation() const { return raftTop() + lift; }
+    [[nodiscard]] double modelElevation() const { return modelOnPlate() ? 0.0 : raftTop() + lift; }
     void clamp();
     bool operator==(const SupportPlate&) const = default;
 };
@@ -229,6 +234,7 @@ struct SupportGeometry
     Mesh activeStems;   //
     Mesh steep;         // steep main tips and branches of valid supports (warning color, sliced)
     Mesh invalid;       // invalid supports (their tips; shown red, not sliced)
+    Mesh flagged;       // valid supports listed in `flaggedIds` (crossing others when placed; shown red, sliced)
     std::vector<BuiltSupport> built;
     std::size_t invalidCount = 0;
 
@@ -245,7 +251,8 @@ SupportGeometry buildSupportGeometry(const PlacedObject& self, const std::vector
 // caches chunks and rebuilds only the chunks whose supports changed). `raft` stays empty.
 SupportGeometry buildSupportChunk(const PlacedObject& self, const std::vector<PlacedObject>& objects,
                                   const SupportPlate& plate, std::size_t first, std::size_t count,
-                                  const std::vector<SupportId>& selectedIds = {}, SupportId activeId = 0);
+                                  const std::vector<SupportId>& selectedIds = {}, SupportId activeId = 0,
+                                  const std::vector<SupportId>& flaggedIds = {});
 // The raft under the valid columns standing on it (from resolved supports, in the order of `supports`).
 // X braces between long trunks of the valid columns standing on the raft or the plate (`supports` and `built`
 // in the same order). Pairs within the smaller brace distance of the two supports, nearest first, while both
@@ -304,5 +311,63 @@ struct ZRange
 };
 std::optional<SurfaceHit> castRay(const std::vector<PlacedObject>& objects, Vec3d origin, Vec3d dir,
                                   std::optional<ZRange> clip = std::nullopt);
+
+// ---------------------------------------------------------------------------------------------
+// Placement rules (checked only when a support is placed)
+
+// A support part as a capsule (segment a-b, radius r), world coordinates.
+struct SupportCapsule
+{
+    Vec3d a, b;
+    double r = 0;
+};
+// Trunks, tip cones (without their last quarter at the contact, so that neighbouring contacts on one overhang do
+// not count), branches and spans. Bases are left out: overlapping bases merge on the raft.
+std::vector<SupportCapsule> supportCapsules(const BuiltSupport& b);
+// Shortest distance between segments p0-p1 and q0-q1.
+double segmentDistance(Vec3d p0, Vec3d p1, Vec3d q0, Vec3d q1);
+// The first valid support of `others` (skipping `self`) that comes closer than `clearance` to `b`; 0 if none.
+SupportId crossedSupport(const BuiltSupport& b, const std::vector<BuiltSupport>& others, double clearance,
+                         SupportId self = 0);
+
+// Outline of the models standing on the plate in the raft layers (sections at a quarter and three quarters of
+// the raft height), for the raft clearance of separate pads.
+std::vector<ContourSegment> raftLayerOutline(const std::vector<PlacedObject>& objects, const SupportPlate& plate);
+// Distance in XY from `p` to the material enclosed by `outline` (0 inside).
+double outlineDistance(const std::vector<ContourSegment>& outline, Vec2d p);
+// How far a separate raft pad reaches beyond its support's axis at the bottom (base + margin + positive chamfer).
+double padReach(const SupportParams& params, const SupportPlate& plate);
+
+struct PlacementRules
+{
+    // Avoid crossing: other supports (of all models) the new one must keep `clearance` away from.
+    const std::vector<BuiltSupport>* others = nullptr;
+    double clearance = 0.2;
+    // Raft clearance (lift 0, separate pads): the pad keeps `plate.raftGap` away from `outline`.
+    const std::vector<ContourSegment>* outline = nullptr;
+};
+
+struct PlacementResult
+{
+    enum class Status : std::uint8_t {
+        Ok,           // placed as asked
+        Moved,        // the trunk was moved (`support.trunkTop` set) to satisfy the rules
+        Crossing,     // no position avoids `crossed`: placed as asked (shown flagged)
+        RaftTooClose, // no position keeps the pad the raft gap away from the model: not to be placed
+    };
+    Status status = Status::Ok;
+    Support support; // as to be placed
+    BuiltSupport built;
+    SupportId crossed = 0;
+    // RaftTooClose: the largest distance between the pad edge and the models among the positions tried (the most
+    // raft gap this contact allows; negative when every pad overlaps a model).
+    double bestPadGap = 0;
+};
+
+// Applies the placement rules to a new support `s` of `self` (columns: the trunk top is searched around the
+// default one within the maximum angle; the nearest position that is valid, not steep, keeps the trunk on the raft
+// (or on the model below) as asked and satisfies the rules wins). The support must resolve without a problem as asked (callers check that first).
+PlacementResult placeSupport(const Support& s, const PlacedObject& self, const std::vector<PlacedObject>& objects,
+                             const SupportPlate& plate, const PlacementRules& rules);
 
 } // namespace resintinker::core

@@ -3,14 +3,12 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import ResinTinker
 
-// View block of the left panel: per-category visible / semi-transparent / hidden, the transparency of
-// semi-transparent categories, view commands and the SpaceMouse status. Display only (see openspec "view-panel").
+// View block of the common panel: per-category visible / semi-transparent / hidden, the transparency of
+// semi-transparent categories and the checks shown. Display only (see openspec "view-panel"); the view commands and
+// the SpaceMouse are in CameraBlock.qml.
 ColumnLayout {
     id: root
 
-    property var viewport // ViewportItem (SpaceMouse status)
-    property Action fitAction
-    property Action resetAction
 
     spacing: 4
 
@@ -159,30 +157,5 @@ ColumnLayout {
         ToolTip.visible: hovered
         ToolTip.delay: 500
         ToolTip.text: qsTr("Outline and area of the layer at the height of the point under the cursor")
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: 4
-        Button {
-            Layout.fillWidth: true
-            action: root.fitAction
-            text: qsTr("Fit")
-        }
-        Button {
-            Layout.fillWidth: true
-            action: root.resetAction
-            text: qsTr("Reset view")
-        }
-    }
-
-    Label {
-        objectName: "spaceMouseStatus"
-        readonly property bool connected: root.viewport ? root.viewport.spaceMouseConnected : false
-        text: connected ? qsTr("SpaceMouse ● connected") : qsTr("SpaceMouse ○ not connected")
-        opacity: connected ? 0.9 : 0.45
-        ToolTip.visible: smHover.hovered
-        ToolTip.text: connected ? qsTr("Connected via spacenavd") : qsTr("No SpaceMouse (spacenavd not running)")
-        HoverHandler { id: smHover }
     }
 }

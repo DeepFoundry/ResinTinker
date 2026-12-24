@@ -487,9 +487,11 @@ std::optional<SliceResult> slice(const SliceInput& in, SliceProgress* progress, 
         threads = int(std::max(1u, std::thread::hardware_concurrency()));
     }
     // Layer count from the highest point of all objects; hollowed objects are rasterized on their own.
-    std::vector<const SliceObject*> solid, hollowed;
-    double zMax = 0;
+    // With a raft gap, rafts are rasterized on their own too and cut back from the models.
+    std::vector<const SliceObject*> solid, hollowed, rafts, models, supports;
+    double zMax = 0, raftZMax = 0;
     std::size_t triCount = 0;
+    const bool cutRafts = in.raftGapMm > 0;
     for (const SliceObject& o : in.objects) {
         if (!o.mesh || o.mesh->triangleCount() == 0) {
             continue;
@@ -497,10 +499,22 @@ std::optional<SliceResult> slice(const SliceInput& in, SliceProgress* progress, 
         triCount += o.mesh->triangleCount();
         const auto& pos = o.mesh->positions();
         const Vec3d row{o.linear.m[2][0], o.linear.m[2][1], o.linear.m[2][2]};
+        double top = 0;
         for (std::size_t i = 0; i + 2 < pos.size(); i += 3) {
-            zMax = std::max(zMax, row.x * pos[i] + row.y * pos[i + 1] + row.z * pos[i + 2] + o.translation.z);
+            top = std::max(top, row.x * pos[i] + row.y * pos[i + 1] + row.z * pos[i + 2] + o.translation.z);
         }
-        (o.hollow ? hollowed : solid).push_back(&o);
+        zMax = std::max(zMax, top);
+        if (o.role == SliceObject::Role::Model) {
+            models.push_back(&o);
+        } else if (o.role == SliceObject::Role::Support) {
+            supports.push_back(&o);
+        }
+        if (cutRafts && o.role == SliceObject::Role::Raft) {
+            rafts.push_back(&o);
+            raftZMax = std::max(raftZMax, top);
+        } else {
+            (o.hollow ? hollowed : solid).push_back(&o);
+        }
     }
     if (triCount == 0) {
         return std::nullopt;
@@ -517,12 +531,50 @@ std::optional<SliceResult> slice(const SliceInput& in, SliceProgress* progress, 
     result.layerHeightMm = lh;
     result.pixelWidthMm = in.screenWidthMm / in.resolutionX;
     result.pixelDepthMm = in.screenDepthMm / in.resolutionY;
+    const int raftLayers =
+        rafts.empty() ? 0 : std::min(layerCount, std::max(1, int(std::ceil(float(raftZMax) / lh - 1e-9))));
     if (progress) {
-        progress->layersTotal = layerCount * int(1 + 2 * hollowed.size());
+        progress->layersTotal = layerCount * int(1 + 2 * hollowed.size()) + 2 * raftLayers;
         progress->layersDone = 0;
     }
     if (!rasterizeObjects(in, solid, layerCount, result.layers, progress, stop, threads)) {
         return std::nullopt;
+    }
+    if (raftLayers > 0) {
+        // Raft minus the models grown by the gap, layer by layer (models are rasterized again, only for the
+        // raft's layers, with the gap as the size offset). The raft under the support bases always stays: the
+        // bases' cross-section in the first layer above the raft is kept in every raft layer, so a base close to
+        // the model still stands on its raft instead of hanging in the air.
+        std::vector<LayerImage> raft(static_cast<std::size_t>(raftLayers));
+        std::vector<LayerImage> grown(static_cast<std::size_t>(raftLayers));
+        const int baseLayers = std::min(layerCount, raftLayers + 1);
+        std::vector<LayerImage> bases(static_cast<std::size_t>(baseLayers));
+        SliceInput grownIn = in;
+        grownIn.xyCompensationMm = in.raftGapMm;
+        grownIn.elephantFootMm = 0;
+        grownIn.bottomLayers = 0;
+        SliceInput plainIn = grownIn;
+        plainIn.xyCompensationMm = 0;
+        if (!rasterizeObjects(in, rafts, raftLayers, raft, progress, stop, threads) ||
+            !rasterizeObjects(grownIn, models, raftLayers, grown, progress, stop, threads) ||
+            (!supports.empty() && !rasterizeObjects(plainIn, supports, baseLayers, bases, nullptr, stop, threads))) {
+            return std::nullopt;
+        }
+        const LayerImage* keep = supports.empty() ? nullptr : &bases.back();
+        for (int i = 0; i < raftLayers; ++i) {
+            LayerImage& r = raft[std::size_t(i)];
+            if (r.empty()) {
+                continue;
+            }
+            if (LayerImage& cut = grown[std::size_t(i)]; !cut.empty()) {
+                if (keep && !keep->empty()) {
+                    cut = LayerImage::minusOf(cut, *keep);
+                }
+                r = LayerImage::minusOf(r, cut);
+            }
+            LayerImage& dst = result.layers[std::size_t(i)];
+            dst = dst.empty() ? std::move(r) : LayerImage::maxOf(dst, r);
+        }
     }
     for (const SliceObject* o : hollowed) {
         const auto th = std::chrono::steady_clock::now();

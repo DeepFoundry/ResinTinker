@@ -82,6 +82,9 @@ struct ProjectController::SaveResult
     QString error;
     QString path;
     QStringList reserialized; // bundle: models written from memory because their file was gone or changed
+    // Bundle: the linked sources and their embedded replacements (the project then uses the bundle's models).
+    std::vector<std::pair<std::shared_ptr<const core::ModelSource>, std::shared_ptr<const core::ModelSource>>>
+        embedded;
 };
 
 struct ProjectController::OpenResult
@@ -494,6 +497,14 @@ void ProjectController::startSave(const QString& path, Kind kind)
                     } else {
                         embed(rec, bytes, ext);
                     }
+                    if (bundle && o.source) {
+                        auto embeddedSource = std::make_shared<core::ModelSource>(*o.source);
+                        embeddedSource->sha256 = rec.sha256.toStdString();
+                        embeddedSource->size = static_cast<std::uint64_t>(rec.size);
+                        embeddedSource->extension = rec.extension.toStdString();
+                        embeddedSource->bytes = bytes;
+                        result->embedded.emplace_back(o.source, std::move(embeddedSource));
+                    }
                 }
                 found = keys.emplace(identity, rec.key).first;
                 doc.sources.push_back(rec);
@@ -573,7 +584,15 @@ void ProjectController::finishSave(Job* job, const std::shared_ptr<SaveResult>& 
         return;
     }
     QString text = tr("Saved %1").arg(QFileInfo(result->path).fileName());
-    if (kind == Kind::Save) {
+    if (kind == Kind::Bundle && !result->embedded.empty()) {
+        // Save As Bundle is a Save As: the project continues with the bundle's embedded models.
+        std::vector<std::pair<const core::ModelSource*, std::shared_ptr<const core::ModelSource>>> replacements;
+        for (const auto& [from, to] : result->embedded) {
+            replacements.emplace_back(from.get(), to);
+        }
+        m_scene->replaceSources(replacements);
+    }
+    if (kind == Kind::Save || kind == Kind::Bundle) {
         setFilePath(QFileInfo(result->path).absoluteFilePath());
         markSaved();
         m_recoveryCounter = m_changeCounter;

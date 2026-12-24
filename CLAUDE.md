@@ -7,7 +7,12 @@ Product principles, scope and stack live in `openspec/config.yaml` — read it b
 
 - Spec-driven via OpenSpec: `/opsx:propose` → user reviews → `/opsx:apply` → `/opsx:archive`.
 - Current behavior is described in `openspec/specs/`; in-flight work in `openspec/changes/`.
-- One OpenSpec change = one branch = one PR. Conventional Commits.
+- Branches per version, not per change: `release/<version>` from `main` (e.g. `release/0.1.0-alpha.7`) holds
+  several OpenSpec changes, each as its own commits (propose, implementation, archive). Open a draft PR to `main`
+  early and push in batches; before the release it leaves draft, is merged with a merge commit (not squash), tagged
+  and built. Urgent fixes while the version branch is unfinished: `hotfix/<name>` from `main`, then merge `main`
+  back into the version branch. Conventional Commits.
+- Run both full suites locally before every push.
 - Never install system packages or change global config without asking the user first.
 - The OpenSpec CLI version is pinned in `mise.toml`.
 
@@ -68,10 +73,11 @@ Development options of the app (also usable for automated checks):
 - `--self-test-supports <png>`: Supports mode on an asymmetric sphere: a real click goes to the support tool, columns
   by rays from below (first lifts the model), click selects a support, model-only placement, bridge, Ctrl+click,
   Delete + undo, tilt mark, slicing shows raft and stems, lift re-applied, project round trip, braces on long trunks
-  (+ undo), negative raft chamfer, collapsible profile sections; exit 0/1.
+  (+ undo), negative raft chamfer, collapsible profile sections, Avoid crossing on/off; exit 0/1.
 - `--self-test-view <png>`: View block on an asymmetric sphere with supports: panel buttons, three model states by
   pixel, hidden models not clickable, clicks through hidden supports, slice not outdated by view changes,
-  persistence, no vertex upload; exit 0/1.
+  persistence, no vertex upload; Camera block (Mouse off: drags/double-click keep the camera, jittery click selects,
+  wheel zooms; persistence); exit 0/1.
 - `--self-test-home <png>`: started without a model (the runner puts `sphere.stl` and `handle.stl` next to the
   screenshot): Home on start, Open leaves it and records models, previews and details, project preview and summary,
   Back to the plate without upload, hover details, model card click, missing file, cache; exit 0/1.
@@ -156,7 +162,8 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   `qml/PrinterManager.qml`, `qml/SlicePanel.qml`.
 - `src/core/slicer.hpp` — slicing (world-space triangles, per-layer buckets, scanline nonzero winding, size
   compensation as a second pass over capsules around the outline segments merged with `LayerImage::maxOf`/`minusOf`, coverage
-  AA, thread pool, stop token); `layerimage.hpp` — RLE layers; `printstats.hpp` — time/volume (`elapsedSeconds`: time to each layer). App:
+  AA, thread pool, stop token; `SliceObject::Role` Raft objects (a merged raft) cut back from models by `raftGapMm` for lift 0, bases kept);
+  `layerimage.hpp` — RLE layers; `printstats.hpp` — time/volume (`elapsedSeconds`: time to each layer). App:
   `SliceController` (QML `Slicing`: job, outdated fingerprint, stats, `layerInfo` with the time to a layer; `autoSlice`
   bound to the Slice mode: debounced slicing when not current, `held` after a cancel/failure; `adopt()` takes the
   island check's slice (and islands) with the same fingerprint, and the check reuses a current Slice result and its
@@ -177,15 +184,17 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   `<cache>/uvtools`, keeps 10), `src/app/externaltools.h` (UVtools locator, detached start), path in
   `Preferences.uvtoolsPath` (`tools/uvtoolsPath`, Preferences → External tools, `qml/ToolsPage.qml`).
 - `src/core/bvh.hpp` — BVH ray casts (cache per mesh, built in workers); `support.hpp` — supports (tips in mesh
-  coordinates on `SceneObject::supports`, plate raft/lift in `SceneState::plate`), geometry (columns,
+  coordinates on `SceneObject::supports`, plate raft/lift in `SceneState::plate`; lift 0 keeps the model on the plate, a merged raft keeps a gap in the slice), geometry (columns,
   model-to-model, bridges, raft with a signed chamfer, cross braces per model (`planBraces`/`buildBraces`, built with the raft); trees: trunk top stored apart from the contact point and shared with the main tip's cone end, branches with node depths,
-  `planBranch` for E, steep flags), validity and picking by part; `buildSupportChunk` + `buildRaft` for incremental
+  `planBranch` for E, steep flags), validity and picking by part; placement rules (`placeSupport`: trunk moved away
+  from other supports' capsules and, for lift 0 with separate pads, from the models' raft-layer outline); `buildSupportChunk` + `buildRaft` for incremental
   rebuilds. `src/settings/supportprofilestore.hpp` — support profiles.
   App: `SupportController` (QML `Supports`: Place/Edit tools, selection, profiles, geometry cache, CPU picking via
   `ViewportItem::rayAt`; geometry cached in 64-support chunks; ordered selection whose last element is active; Place/
   Edit/Free edit tools; drag by part (tip, trunk, Free edit handles), E, G move, Apply to selected through
   `Scene::setSupports` gestures; Free edit handles drawn by the renderer like the gizmo),
-  `qml/SupportPanel.qml`; `src/core/islands.hpp` — island detection on a slice result; App: `IslandController`
+  `qml/SupportPanel.qml`; supports that cross another one when placed without room are flagged (`m_flagged`,
+  `SupportGeometry::flagged`: red, sliced) until they no longer cross; `src/core/islands.hpp` — island detection on a slice result; App: `IslandController`
   (QML `Islands`: debounced background slice + detection in the Supports mode, the last slice reused when only
   the minimum size changes, markers drawn with the depth test
   after opaque models, jump to an island; while re-checking the last result stays greyed, its markers anchored to their
@@ -200,10 +209,12 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   are needed (slicer via `SliceInput::bvhs`), never stored.
   App: `HollowController` (QML `Hollow`: target model, Select/Add hole tools, Manual/Through + offset, resolved depth cache, hover previews (hole, channel from the mouth), hole place/select/drag/X/E, hole
   display items in the Drain holes view category, background coarse trapped check), `qml/HollowPanel.qml`.
-- `src/core/viewsettings.hpp` — View block state (per-category visible/semi-transparent/hidden, opacity); stored
+- `src/core/viewsettings.hpp` — View block state (per-category visible/semi-transparent/hidden, opacity; also the
+  Camera block switches `mouseCamera`/`spaceMouseCamera` and the Place option `avoidCrossing`); stored
   by `SettingsStore` (`view/*`), exposed by `Preferences` (applied and saved immediately). `RenderItem` has a
   category; the renderer draws opaque items, then the semi-transparent ones back to front with a blended pipeline,
-  and skips hidden ones in drawing and picking. App: `qml/ViewBlock.qml`, Plates block in `qml/ScenePanel.qml`.
+  and skips hidden ones in drawing and picking. App: `qml/ViewBlock.qml`, `qml/CameraBlock.qml` (Fit, Reset view,
+  SpaceMouse status, Mouse/SpaceMouse camera switches read by `ViewportItem`), Plates block in `qml/ScenePanel.qml`.
 - Viewport tools: layer range clip (`ViewportItem` clip properties, `ViewportItem::viewClip()` for CPU picking via
   `core::castRay(..., ZRange)`; shaders discard outside the range and paint back faces of models as the cap),
   `qml/LayerRangeSlider.qml`; section under the cursor (`src/core/contours.hpp`: plane contours and area; background
@@ -220,7 +231,8 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   (`project::ProjectSummary`) on save.
 - `src/app/processstats.h` — the app's memory and CPU use for the performance overlay (`qml/PerfOverlay.qml`, F12;
   GPU time from RHI timestamps, enabled on the window in `main()`).
-- `src/app` — Qt Quick application, `QQuickRhiItem` viewport, shaders, QML. `SceneController` (QML `Scene`)
+- `src/app` — Qt Quick application, `QQuickRhiItem` viewport, shaders (octahedral face normals as a second vertex buffer from
+  `core::packedVertexNormals`), QML. `SceneController` (QML `Scene`)
   owns the scene, file loading and the model list; `TransformController` (QML `Transform`) edits the single selected
   model. QML singletons are created in `main()` and must not be default-constructible (QML would otherwise
   construct its own instance instead of calling `create()`). Common panel (right): `qml/ScenePanel.qml`; side panels collapse via `qml/SidePanel.qml`; mode panels (left):

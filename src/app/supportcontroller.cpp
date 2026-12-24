@@ -384,6 +384,12 @@ const SupportController::Cache* SupportController::geometry(const core::SceneObj
     auto& map = withSelection ? m_display : m_slice;
     Cache& c = map[o.id];
     std::vector<core::SupportId> sel;
+    std::vector<core::SupportId> flags;
+    for (const auto& [obj, sid] : m_flagged) {
+        if (obj == o.id) {
+            flags.push_back(sid);
+        }
+    }
     core::SupportId active = 0;
     if (withSelection) {
         for (const auto& [obj, sid] : m_selection) {
@@ -414,7 +420,7 @@ const SupportController::Cache* SupportController::geometry(const core::SceneObj
         Chunk& ch = c.chunks[k];
         const std::size_t first = k * kChunk;
         const std::size_t count = std::min(kChunk, supports.size() - first);
-        std::vector<core::SupportId> chunkSel;
+        std::vector<core::SupportId> chunkSel, chunkFlags;
         core::SupportId chunkActive = 0;
         bool same = ch.tips && ch.supports.size() == count;
         for (std::size_t i = 0; i < count; ++i) {
@@ -422,16 +428,20 @@ const SupportController::Cache* SupportController::geometry(const core::SceneObj
             if (std::find(sel.begin(), sel.end(), sp.id) != sel.end()) {
                 chunkSel.push_back(sp.id);
             }
+            if (std::find(flags.begin(), flags.end(), sp.id) != flags.end()) {
+                chunkFlags.push_back(sp.id);
+            }
             if (sp.id == active) {
                 chunkActive = active;
             }
             same = same && ch.supports[i] == sp;
         }
-        if (same && ch.selected == chunkSel && ch.active == chunkActive) {
+        if (same && ch.selected == chunkSel && ch.active == chunkActive && ch.flaggedIds == chunkFlags) {
             continue;
         }
         core::SupportGeometry g =
-            core::buildSupportChunk(*self, all, plate, first, count, chunkSel, chunkActive);
+            core::buildSupportChunk(*self, all, plate, first, count, chunkSel, chunkActive, chunkFlags);
+        ch.flaggedIds = std::move(chunkFlags);
         ch.supports.assign(supports.begin() + std::ptrdiff_t(first),
                            supports.begin() + std::ptrdiff_t(first + count));
         ch.selected = std::move(chunkSel);
@@ -444,6 +454,7 @@ const SupportController::Cache* SupportController::geometry(const core::SceneObj
         ch.activeTips = share(std::move(g.activeTips));
         ch.activeStems = share(std::move(g.activeStems));
         ch.steep = share(std::move(g.steep));
+        ch.flagged = share(std::move(g.flagged));
         ch.invalid = share(std::move(g.invalid));
         ch.invalidCount = g.invalidCount;
         ch.steepCount = static_cast<std::size_t>(
@@ -504,12 +515,45 @@ std::optional<core::Vec3d> SupportController::selectProblems(bool steep)
     return first;
 }
 
+void SupportController::pruneFlags()
+{
+    if (m_flagged.empty()) {
+        return;
+    }
+    // Gone supports drop their flag; so do supports that no longer cross (judged on the last built display
+    // geometry of all models).
+    std::vector<std::pair<core::ObjectId, const core::BuiltSupport*>> all;
+    for (const auto& [obj, cache] : m_display) {
+        for (const core::BuiltSupport& b : cache.built) {
+            all.emplace_back(obj, &b);
+        }
+    }
+    std::erase_if(m_flagged, [&](const std::pair<core::ObjectId, core::SupportId>& f) {
+        const core::SceneObject* o = m_scene->scene().find(f.first);
+        if (!o || !o->supports || !o->supports->find(f.second)) {
+            return true;
+        }
+        const core::BuiltSupport* self = nullptr;
+        std::vector<core::BuiltSupport> others;
+        for (const auto& [obj, b] : all) {
+            if (obj == f.first && b->id == f.second) {
+                self = b;
+            } else {
+                others.push_back(*b);
+            }
+        }
+        return self && self->problem == core::SupportProblem::None &&
+               core::crossedSupport(*self, others, kCrossingClearance) == 0;
+    });
+}
+
 std::vector<SupportController::DisplayItem> SupportController::displayItems()
 {
     std::vector<DisplayItem> items;
     const auto& objects = m_scene->scene().objects();
     std::erase_if(m_display, [&](const auto& kv) { return !m_scene->scene().find(kv.first); });
     std::erase_if(m_slice, [&](const auto& kv) { return !m_scene->scene().find(kv.first); });
+    pruneFlags();
     const bool any = std::any_of(objects.begin(), objects.end(),
                                  [](const auto& o) { return o.supports && !o.supports->supports.empty(); });
     std::size_t invalid = 0, steep = 0;
@@ -541,10 +585,19 @@ std::vector<SupportController::DisplayItem> SupportController::displayItems()
                     add(ch.activeStems, DisplayItem::Active, DisplayItem::Stems);
                     add(ch.steep, DisplayItem::Steep, DisplayItem::Stems);
                     add(ch.invalid, DisplayItem::Invalid, DisplayItem::Tips);
+                    add(ch.flagged, DisplayItem::Invalid, DisplayItem::Stems);
                 }
                 add(c->raft, DisplayItem::Normal, DisplayItem::Raft);
                 add(c->braces, DisplayItem::Normal, DisplayItem::Stems); // not picked: not in `built`
             }
+        }
+    }
+    if (!m_flagged.empty()) {
+        // A flag dropped on the geometry just built (the support was moved off): build again without it.
+        const std::size_t before = m_flagged.size();
+        pruneFlags();
+        if (m_flagged.size() != before) {
+            return displayItems();
         }
     }
     if (m_active && m_ghost) {
@@ -558,7 +611,8 @@ std::vector<SupportController::DisplayItem> SupportController::displayItems()
     return items;
 }
 
-std::vector<std::shared_ptr<const core::Mesh>> SupportController::sliceMeshes()
+std::vector<std::shared_ptr<const core::Mesh>> SupportController::sliceMeshes(
+    std::vector<std::shared_ptr<const core::Mesh>>* rafts)
 {
     std::vector<std::shared_ptr<const core::Mesh>> out;
     const auto& objects = m_scene->scene().objects();
@@ -574,16 +628,17 @@ std::vector<std::shared_ptr<const core::Mesh>> SupportController::sliceMeshes()
         if (const Cache* c = geometry(o, *all, false)) {
             for (const Chunk& ch : c->chunks) {
                 for (const auto& m : {ch.tips, ch.stems, ch.selectedTips, ch.selectedStems, ch.activeTips,
-                                      ch.activeStems, ch.steep}) {
+                                      ch.activeStems, ch.steep, ch.flagged}) {
                     if (m && !m->empty()) {
                         out.push_back(m);
                     }
                 }
             }
-            for (const auto& m : {c->raft, c->braces}) {
-                if (m && !m->empty()) {
-                    out.push_back(m);
-                }
+            if (c->raft && !c->raft->empty()) {
+                (rafts ? *rafts : out).push_back(c->raft);
+            }
+            if (c->braces && !c->braces->empty()) {
+                out.push_back(c->braces);
             }
         }
     }
@@ -757,28 +812,78 @@ void SupportController::click(core::Vec3d origin, core::Vec3d dir, bool ctrl)
         self.linear = w.linear;
         self.translation = w.translation;
     }
-    const core::BuiltSupport b = core::resolveSupport(s, self, objects, m_scene->scene().plate());
-    if (b.problem != core::SupportProblem::None) {
-        setMessage(tr("Not placed: %1").arg(QString::fromStdString(core::supportProblemText(b.problem))));
+    const core::SupportPlate& plate = m_scene->scene().plate();
+    const core::BuiltSupport b = core::resolveSupport(s, self, objects, plate);
+    auto cancelBridge = [&] {
         if (m_bridge) {
             m_pending.reset();
             m_ghost.reset();
             emit toolChanged();
             emit geometryChanged();
         }
+    };
+    if (b.problem != core::SupportProblem::None) {
+        setMessage(tr("Not placed: %1").arg(QString::fromStdString(core::supportProblemText(b.problem))));
+        cancelBridge();
         emit supportAdded(false);
         return;
     }
-    const auto newId = m_scene->scene().addSupport(obj.id, s);
+    // Placement rules: keep clear of other supports (Avoid crossing) and, for a model on the plate with separate
+    // pads, keep the pad the raft gap away from the models.
+    core::PlacementRules rules;
+    std::vector<core::BuiltSupport> others;
+    const Preferences* prefs = Preferences::instance();
+    if (!prefs || prefs->supportAvoidCrossing()) {
+        for (const core::SceneObject& o : m_scene->scene().objects()) {
+            if (o.supports && !o.supports->supports.empty()) {
+                if (const Cache* c = geometry(o, *all, true)) {
+                    others.insert(others.end(), c->built.begin(), c->built.end());
+                }
+            }
+        }
+        rules.others = &others;
+        rules.clearance = kCrossingClearance;
+    }
+    std::vector<core::ContourSegment> outline;
+    if (plate.raft && !plate.raftMerged && plate.modelOnPlate() && s.kind == core::SupportKind::Column) {
+        outline = core::raftLayerOutline(objects, plate);
+        rules.outline = &outline;
+    }
+    const core::PlacementResult placed = core::placeSupport(s, self, objects, plate, rules);
+    if (placed.status == core::PlacementResult::Status::RaftTooClose) {
+        setMessage(placed.bestPadGap > 0
+                       ? tr("Not placed: here its pad can keep at most %1 mm from the model, Raft gap is %2 mm")
+                             .arg(placed.bestPadGap, 0, 'f', 1)
+                             .arg(plate.raftGap, 0, 'g', 3)
+                       : tr("Not placed: here its pad always touches the model (Raft gap %1 mm)")
+                             .arg(plate.raftGap, 0, 'g', 3));
+        cancelBridge();
+        emit supportAdded(false);
+        return;
+    }
+    const auto newId = m_scene->scene().addSupport(obj.id, placed.support);
     m_pending.reset();
     if (newId) {
         setSelection({{obj.id, *newId}}); // the placed support is selected and active
+        if (placed.status == core::PlacementResult::Status::Crossing) {
+            m_flagged.emplace_back(obj.id, *newId);
+        }
     }
     if (m_bridge) {
         m_ghost.reset();
         emit toolChanged();
     }
-    setMessage({});
+    switch (placed.status) {
+    case core::PlacementResult::Status::Moved:
+        setMessage(tr("Trunk moved to keep clear of other supports and the model"));
+        break;
+    case core::PlacementResult::Status::Crossing:
+        setMessage(tr("Placed, but it crosses support %1: move it or delete it").arg(placed.crossed));
+        break;
+    default:
+        setMessage({});
+        break;
+    }
     m_scene->supportsEdited();
     emit supportAdded(true);
 }
@@ -1145,6 +1250,10 @@ double SupportController::raftChamfer() const
 {
     return m_scene->scene().plate().raftChamfer;
 }
+double SupportController::raftGap() const
+{
+    return m_scene->scene().plate().raftGap;
+}
 double SupportController::lift() const
 {
     return m_scene->scene().plate().lift;
@@ -1183,6 +1292,8 @@ void SupportController::setPlateValue(const QString& key, double value)
         p.raftChamfer = value;
     } else if (key == QLatin1String("lift")) {
         p.lift = value;
+    } else if (key == QLatin1String("raftGap")) {
+        p.raftGap = value;
     } else {
         return;
     }

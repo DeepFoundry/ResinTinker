@@ -333,6 +333,7 @@ TEST(Project, SupportsRoundTrip)
     doc.supportPlate.lift = 7.5;
     doc.supportPlate.raft = false;
     doc.supportPlate.raftChamfer = -0.75; // undercut
+    doc.supportPlate.raftGap = 1.5;
     set->supports[1].params.braceMaxLinks = 5;
     set->supports[1].params.braceDiameter = 0.9;
 

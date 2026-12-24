@@ -462,3 +462,69 @@ TEST(SlicerPerf, OneMillionTriangles)
         "[ perf ] slice: 1M triangles, %zu layers, Mono 4K AA4 in %.2f s, %.1f MB layers, %u threads\n",
         r->layers.size(), r->seconds, double(r->memoryBytes()) / 1e6, std::thread::hardware_concurrency());
 }
+
+TEST(Slicer, RaftGapAroundAModelOnThePlate)
+{
+    // 10 × 10 mm model standing on the plate inside a 1 mm raft plate of 40 × 40 mm.
+    SliceInput in = smallScreen(0.25, 1);
+    add(in, share(test::makeBox({-5, -5, 0}, {5, 5, 4})));
+    in.objects.push_back({share(test::makeBox({-20, -20, 0}, {20, 20, 1})), Mat3d::identity(), {}});
+    in.objects.back().role = core::SliceObject::Role::Raft;
+    // A support stem next to the model (0.5 mm away) in the raft layers is not cut.
+    in.objects.push_back({share(test::makeBox({5.5f, -0.5f, 0}, {6.5f, 0.5f, 3})), Mat3d::identity(), {}});
+    in.objects.back().role = core::SliceObject::Role::Support;
+
+    const auto fused = core::slice(in);
+    ASSERT_TRUE(fused);
+    EXPECT_NEAR(fused->layerAreaMm2(0), 40.0 * 40.0, 1.0) << "without a gap the raft fuses with the model";
+
+    in.raftGapMm = 1.0;
+    const auto cut = core::slice(in);
+    ASSERT_TRUE(cut);
+    ASSERT_EQ(cut->layers.size(), fused->layers.size());
+    for (int layer : {0, 3}) { // raft layers (the raft is 1 mm = 4 layers)
+        const auto& l = cut->layers[std::size_t(layer)];
+        EXPECT_EQ(l.pixel(500, 500), 255) << "model";
+        EXPECT_EQ(l.pixel(500 + 55, 530), 0) << "gap ring 0.5 mm from the model";
+        EXPECT_EQ(l.pixel(500 + 52, 520), 0) << "gap ring";
+        EXPECT_EQ(l.pixel(500 + 70, 500), 255) << "raft beyond the gap";
+        EXPECT_EQ(l.pixel(500 + 60, 500), 255) << "support stem in the gap is kept";
+        // Raft minus the model grown by 1 mm (rounded corners), plus the model, plus the stem's part in the gap.
+        const double grown = 12.0 * 12.0 - (4 - std::numbers::pi) * 1.0;
+        EXPECT_NEAR(cut->layerAreaMm2(layer), 40.0 * 40.0 - grown + 100.0 + 0.5, 1.5);
+    }
+    // Above the raft nothing changes.
+    EXPECT_NEAR(cut->layerAreaMm2(6), fused->layerAreaMm2(6), 1e-6);
+}
+
+TEST(Slicer, RaftGapLeavesALiftedModelsRaftWhole)
+{
+    SliceInput in = smallScreen(0.25, 1);
+    add(in, share(test::makeBox({-5, -5, 3}, {5, 5, 6})));
+    in.objects.push_back({share(test::makeBox({-20, -20, 0}, {20, 20, 1})), Mat3d::identity(), {}});
+    in.objects.back().role = core::SliceObject::Role::Raft;
+    in.raftGapMm = 1.0;
+    const auto r = core::slice(in);
+    ASSERT_TRUE(r);
+    EXPECT_NEAR(r->layerAreaMm2(0), 40.0 * 40.0, 1.0);
+}
+
+TEST(Slicer, RaftGapKeepsTheRaftUnderSupportBases)
+{
+    // A 0.5 mm raft pad under a support base 2 mm from the model, with a 3 mm gap: the pad stays under the base.
+    SliceInput in = smallScreen(0.1, 1);
+    add(in, share(test::makeBox({-5, -5, 0}, {5, 5, 4})));
+    in.objects.push_back({share(test::makeBox({6, -2, 0}, {10, 2, 0.5f})), Mat3d::identity(), {}});
+    in.objects.back().role = core::SliceObject::Role::Raft;
+    in.objects.push_back({share(test::makeBox({7, -1, 0.5f}, {9, 1, 3})), Mat3d::identity(), {}}); // base + stem
+    in.objects.back().role = core::SliceObject::Role::Support;
+    in.raftGapMm = 3.0;
+    const auto r = core::slice(in);
+    ASSERT_TRUE(r);
+    for (int layer = 0; layer < 5; ++layer) {
+        const auto& l = r->layers[std::size_t(layer)];
+        EXPECT_EQ(l.pixel(500 + 80, 500), 255) << "raft under the base, layer " << layer;
+        EXPECT_EQ(l.pixel(500 + 65, 500), 0) << "raft beside the base inside the gap is cut, layer " << layer;
+        EXPECT_EQ(l.pixel(500 + 75, 500 + 15), 0) << "raft beside the base inside the gap is cut";
+    }
+}

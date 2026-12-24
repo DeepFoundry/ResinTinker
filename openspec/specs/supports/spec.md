@@ -4,6 +4,7 @@
 Manual supports: columns, model-to-model and bridge supports, Place/Edit tools, raft and lift, support profiles, behavior on transforms, history, slicing and performance.
 
 ## Requirements
+
 ### Requirement: Support types
 The system SHALL offer three kinds of supports, each attached to a model:
 - **column**: a tip on the model surface (contact disc penetrating the model, cone along the surface normal), a
@@ -79,11 +80,23 @@ The Place tool SHALL have a "Model only" option. When enabled, clicks SHALL pass
 - **THEN** a new support is placed on the model surface behind it
 
 ### Requirement: Raft and lift
-A model with supports SHALL be lifted above the raft by the lift height (default 5 mm), and the supports of each model SHALL stand on a raft with a height and a chamfered edge. The raft SHALL be either merged (default: the outline, convex hull, of the support bases expanded by a margin) or separate (a pad under each support base, its radius expanded by the margin). The chamfer SHALL be signed: a positive chamfer makes the raft bottom wider than its top by that amount (default 1 mm), a negative one narrower (an undercut for a scraper), limited so the bottom still extends at least 0.5 mm beyond the support bases; 0 gives a vertical edge. Raft enabled, merged/separate, height (default 1 mm), margin (default 2 mm), chamfer (−10 to 10 mm) and lift SHALL be plate-wide settings in a collapsible Raft and lift section of the Supports panel. Adding the first support to a model SHALL lift it; removing its last support SHALL leave the model where it is.
+A model with supports SHALL be lifted above the raft by the lift height (default 5 mm), and the supports of each model SHALL stand on a raft with a height and a chamfered edge. A lift of 0 SHALL keep the model standing on the plate (zero elevation) while its supports stand on the raft; in the slice, a merged raft SHALL then keep the raft gap (default 1 mm, 0–10 mm) away from the model in every raft layer, so that it does not grow into the model, while support stems and bases are not cut and the raft under each support base always stays. Separate raft pads SHALL never be cut. The raft SHALL be either merged (default: the outline, convex hull, of the support bases expanded by a margin) or separate (a pad under each support base, its radius expanded by the margin). The chamfer SHALL be signed: a positive chamfer makes the raft bottom wider than its top by that amount (default 1 mm), a negative one narrower (an undercut for a scraper), limited so the bottom still extends at least 0.5 mm beyond the support bases; 0 gives a vertical edge. Raft enabled, merged/separate, height (default 1 mm), margin (default 2 mm), chamfer (−10 to 10 mm), lift and raft gap SHALL be plate-wide settings in a collapsible Raft and lift section of the Supports panel; the raft gap SHALL be editable only with a merged raft and lift 0. Adding the first support to a model SHALL lift it; removing its last support SHALL leave the model where it is.
 
 #### Scenario: First support lifts the model
 - **WHEN** the user adds the first support to a model resting on the plate
 - **THEN** the model is lifted so its lowest point is the lift height above the raft top, and the support stands on the raft
+
+#### Scenario: Model on the plate with supports
+- **WHEN** the lift is 0, the raft is merged and 1 mm high, and the user adds supports on both sides of a model on the plate
+- **THEN** the model stays on the plate, and in the sliced raft layers the raft ends 1 mm from the model while the support stems stay whole
+
+#### Scenario: Base inside the gap
+- **WHEN** the lift is 0, the raft is merged, the raft gap is 7 mm and a support base stands 2 mm from the model
+- **THEN** the raft under the base is printed from the first layer, and the rest of the raft keeps 7 mm away from the model
+
+#### Scenario: Separate pads on the plate
+- **WHEN** the lift is 0, the raft is separate and a pad comes 1 mm from the model
+- **THEN** the pad is sliced whole
 
 #### Scenario: Separate raft pads
 - **WHEN** the raft is set to separate and a model has two columns 12 mm apart
@@ -320,3 +333,33 @@ support.
 #### Scenario: Braces follow edits
 - **WHEN** a braced support is deleted or moved
 - **THEN** the braces are rebuilt at once and undo brings the previous braces back
+
+### Requirement: Avoid crossing supports
+The Place tool SHALL offer "Avoid crossing supports" (on by default, remembered between runs). With it on, a new column or bridge that would cross another support of any model (trunk, tip cone, branch, bridge span or model-to-model span; bases excepted) with less than 0.2 mm clearance SHALL get its trunk moved: the trunk top position nearest to the default one, within the support's maximum angle, where the support is valid, not steep, keeps its trunk on the raft (or on the model below) as asked, crosses nothing, and whose tip does not pass through a model nor end inside one. When no such position exists, the support SHALL be placed as it is, shown red but still sliced, and the panel SHALL name the support it crosses; the red mark SHALL disappear once the support no longer crosses. Crossings SHALL be checked only when placing; with the option off, they SHALL NOT be checked.
+
+#### Scenario: Trunk moved away
+- **WHEN** the user places a column whose trunk would go through an existing column
+- **THEN** the new column's tip cone slants to a trunk top beside the existing column, and the two do not touch
+
+#### Scenario: No room
+- **WHEN** every trunk position within the maximum angle would cross another support
+- **THEN** the support is placed red, the panel says which support it crosses, and slicing includes it
+
+#### Scenario: Option off
+- **WHEN** "Avoid crossing supports" is off and the user places a crossing column
+- **THEN** it is placed straight down, not red, without a message
+
+### Requirement: Raft clearance on the plate
+With the model lift 0 and separate raft pads, placing a column SHALL keep its pad (base radius plus raft margin plus a positive chamfer) at least the raft gap away from the model's cross-section in the raft layers, moving the trunk with the same search as for crossing supports; when no trunk position keeps the gap, the support SHALL NOT be placed and the panel SHALL say why. The check SHALL apply only when placing; supports placed before SHALL NOT be checked or marked. The raft gap SHALL be editable with lift 0 for both merged and separate rafts.
+
+#### Scenario: Support next to the model's bottom
+- **WHEN** the lift is 0, pads are separate, the raft gap is 1 mm and the user clicks an overhang 1.5 mm from the model's bottom edge
+- **THEN** the trunk slants outward so that the pad ends at least 1 mm from the model
+
+#### Scenario: No room for the pad
+- **WHEN** no trunk position within the maximum angle keeps the pad the raft gap away from the model
+- **THEN** no support is placed and the panel gives the largest pad distance this contact allows next to the raft gap
+
+#### Scenario: Contact on a thin vertical wall
+- **WHEN** the user clicks the outside of a thin wall with a cavity behind it and the outside has no room
+- **THEN** the trunk is never moved through the wall into the cavity
