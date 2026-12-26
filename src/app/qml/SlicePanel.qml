@@ -23,6 +23,7 @@ Pane {
     property string pendingSelection: ""
     property string message: ""
     property bool messageIsError: false
+    property bool islandsExpanded: false // the island list under the islands check
 
     function showMessage(text, isError) {
         message = text
@@ -434,23 +435,115 @@ Pane {
             opacity: Slicing.outdated || Slicing.busy ? 0.55 : 1
             Repeater {
                 model: Slicing.checks
-                delegate: ItemDelegate {
+                delegate: ColumnLayout {
+                    id: checkRow
                     required property var modelData
-                    objectName: "check_" + modelData.id
+                    readonly property bool islandRow: modelData.id === "islands" && !modelData.ok && modelData.known
                     Layout.fillWidth: true
-                    padding: 2
-                    leftPadding: 4
-                    enabled: !modelData.ok && modelData.known
-                    contentItem: Label {
-                        text: (modelData.ok ? "✓  " : modelData.known ? "⚠  " : "…  ") + modelData.text
-                        color: modelData.ok ? "#a5d6a7" : modelData.known ? "#ffcc80" : palette.windowText
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 12
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        // The island list: a click on an island shows it in the Layers preview.
+                        ToolButton {
+                            objectName: checkRow.islandRow ? "islandsExpander" : ""
+                            visible: checkRow.islandRow
+                            text: root.islandsExpanded ? "▾" : "▸"
+                            flat: true
+                            padding: 0
+                            implicitWidth: 20
+                            implicitHeight: 20
+                            onClicked: root.islandsExpanded = !root.islandsExpanded
+                            ToolTip.visible: hovered
+                            ToolTip.text: root.islandsExpanded ? qsTr("Hide the islands") : qsTr("List the islands")
+                            ToolTip.delay: 500
+                        }
+                        ItemDelegate {
+                            objectName: "check_" + checkRow.modelData.id
+                            Layout.fillWidth: true
+                            padding: 2
+                            leftPadding: checkRow.islandRow ? 0 : 4
+                            enabled: !checkRow.modelData.ok && checkRow.modelData.known
+                            contentItem: Label {
+                                text: (checkRow.modelData.ok ? "✓  " : checkRow.modelData.known ? "⚠  " : "…  ") + checkRow.modelData.text
+                                color: checkRow.modelData.ok ? "#a5d6a7" : checkRow.modelData.known ? "#ffcc80" : palette.windowText
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                            }
+                            onClicked: root.goToCheck(checkRow.modelData.id)
+                            ToolTip.visible: hovered && enabled
+                            ToolTip.text: qsTr("Show it")
+                            ToolTip.delay: 500
+                        }
                     }
-                    onClicked: root.goToCheck(modelData.id)
-                    ToolTip.visible: hovered && enabled
-                    ToolTip.text: qsTr("Show it")
-                    ToolTip.delay: 500
+                    ColumnLayout {
+                        objectName: checkRow.islandRow ? "islandList" : ""
+                        visible: checkRow.islandRow && root.islandsExpanded
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 20
+                        spacing: 0
+                        RowLayout {
+                            spacing: 2
+                            ToolButton {
+                                objectName: checkRow.islandRow ? "islandPrev" : ""
+                                text: "◀"
+                                padding: 0
+                                implicitWidth: 24
+                                implicitHeight: 22
+                                onClicked: Slicing.stepIsland(-1)
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Previous island  [")
+                                ToolTip.delay: 500
+                            }
+                            ToolButton {
+                                objectName: checkRow.islandRow ? "islandNext" : ""
+                                text: "▶"
+                                padding: 0
+                                implicitWidth: 24
+                                implicitHeight: 22
+                                onClicked: Slicing.stepIsland(1)
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Next island  ]")
+                                ToolTip.delay: 500
+                            }
+                            Label {
+                                text: Slicing.pickedIsland >= 0
+                                      ? qsTr("%1 of %2").arg(Slicing.pickedIsland + 1).arg(Slicing.islandModel.count)
+                                      : qsTr("%1 islands").arg(Slicing.islandModel.count)
+                                font.pixelSize: 11
+                                opacity: 0.7
+                            }
+                        }
+                        ListView {
+                            id: islandView
+                            objectName: checkRow.islandRow ? "islandListView" : ""
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(count * 20, 180)
+                            clip: true
+                            model: Slicing.islandModel
+                            currentIndex: Slicing.pickedIsland
+                            onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                            ScrollBar.vertical: ScrollBar { policy: islandView.contentHeight > islandView.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
+                            delegate: ItemDelegate {
+                                required property int index
+                                required property int layerNo
+                                required property real heightMm
+                                required property real areaMm2
+                                width: ListView.view.width
+                                height: 20
+                                padding: 1
+                                leftPadding: 4
+                                highlighted: index === Slicing.pickedIsland
+                                contentItem: Label {
+                                    text: Preferences.lengthUnit < 0 ? "" : qsTr("Layer %1 · %2 · %3").arg(layerNo + 1)
+                                          .arg(Preferences.formatLength(heightMm, 2)).arg(Preferences.formatArea(areaMm2, 2))
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                                onClicked: Slicing.pickIsland(index)
+                            }
+                        }
+                    }
                 }
             }
         }

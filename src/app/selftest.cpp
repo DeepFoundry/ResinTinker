@@ -1,6 +1,7 @@
 #include "selftest.h"
 
 #include "homecontroller.h"
+#include "layerpreviewitem.h"
 
 #include "preferences.h"
 #include "printercontroller.h"
@@ -4696,8 +4697,176 @@ void runExportChecksSelfTest(QQuickWindow* window, ViewportItem* viewport, Scene
     });
     steps->push_back([=] {
         c->expect(slicing->jobsStarted() == *jobs, QStringLiteral("minimum size change does not slice again"));
+        c->expect(slicing->islandModel()->count() == int(slicing->islands().size()),
+                  QStringLiteral("island list follows the minimum size (%1 of %2)")
+                      .arg(slicing->islandModel()->count())
+                      .arg(slicing->islands().size()));
         prefs->setViewIslandMinPixels(2);
         waitFor([=] { return slicing->islandMinPixels() == 2; }, 20000, QStringLiteral("minimum size restored"));
+    });
+    // The island list: a click on an island shows its layer in the Layers preview, centred, with a ring.
+    auto preview = [=] { return qobject_cast<LayerPreviewItem*>(item(QStringLiteral("layerPreview"))); };
+    auto pickClock = std::make_shared<QElapsedTimer>();
+    steps->push_back([=] {
+        c->expect(slicing->islandModel()->count() == int(slicing->islands().size()) && slicing->islandModel()->count() > 0,
+                  QStringLiteral("island list has every island (%1)").arg(slicing->islandModel()->count()));
+        c->expect(slicing->pickedIsland() == -1, QStringLiteral("no island picked after a new list"));
+        auto* expander = item(QStringLiteral("islandsExpander"));
+        c->expect(expander && expander->isVisible(), QStringLiteral("islands row has an expander"));
+        if (expander) {
+            click(expander);
+        }
+        later(300);
+    });
+    steps->push_back([=] {
+        auto* view = item(QStringLiteral("islandListView"));
+        c->expect(view && view->isVisible(), QStringLiteral("island list expanded"));
+        QQuickItem* first = nullptr;
+        if (view) {
+            QMetaObject::invokeMethod(view, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, first), Q_ARG(int, 0));
+        }
+        c->expect(first != nullptr, QStringLiteral("first island in the list"));
+        pickClock->start();
+        if (first) {
+            click(first);
+        }
+        later(300);
+    });
+    steps->push_back([=] {
+        const auto& found = slicing->islands();
+        if (found.empty()) {
+            later(0);
+            return;
+        }
+        const auto& isl = found.front();
+        qInfo("self-test-export-checks: island picked -> layer shown in %.1f ms (incl. the 300 ms wait), decode %.2f ms",
+              double(pickClock->nsecsElapsed()) / 1e6, preview() ? preview()->lastDecodeMs() : -1.0);
+        c->expect(window->property("mode").toString() == QStringLiteral("slice"), QStringLiteral("still in Slice"));
+        c->expect(slicing->previewActive(), QStringLiteral("island click opens the Layers preview"));
+        c->expect(slicing->pickedIsland() == 0, QStringLiteral("first island picked (%1)").arg(slicing->pickedIsland()));
+        c->expect(slicing->currentLayer() == isl.layer,
+                  QStringLiteral("preview at the island layer (%1 vs %2)").arg(slicing->currentLayer()).arg(isl.layer));
+        LayerPreviewItem* p = preview();
+        c->expect(p && p->isVisible(), QStringLiteral("preview shown"));
+        if (!p) {
+            later(0);
+            return;
+        }
+        const QPointF at = p->itemPos(isl.center.x, isl.center.y);
+        const QPointF mid(p->width() / 2, p->height() / 2);
+        c->expect(QLineF(at, mid).length() < 2.0,
+                  QStringLiteral("island centred (%1, %2 vs %3, %4)").arg(at.x()).arg(at.y()).arg(mid.x()).arg(mid.y()));
+        c->expect(p->zoom() >= LayerPreviewItem::kIslandZoom - 1e-9, QStringLiteral("zoomed in (%1)").arg(p->zoom()));
+        c->expect(p->ringCount() >= 1, QStringLiteral("ring on the island layer (%1)").arg(p->ringCount()));
+        // The picked ring by pixels: yellow, at its radius to the right of the island.
+        const double pxPerMm = p->imageRect().width() / p->plateWidthMm();
+        const double radius = std::max(LayerPreviewItem::kMinRingPx, std::sqrt(isl.areaMm2 / M_PI) * pxPerMm + 6.0) + 3.0;
+        const QImage shot = window->grabWindow();
+        const double dpr = shot.devicePixelRatio();
+        bool yellow = false;
+        for (int dx = -2; dx <= 2 && !yellow; ++dx) {
+            const QPointF q = p->mapToScene(at + QPointF(radius + dx, 0)) * dpr;
+            const QColor col = shot.pixelColor(int(q.x()), int(q.y()));
+            yellow = col.red() > 180 && col.green() > 140 && col.blue() < 120;
+        }
+        c->expect(yellow, QStringLiteral("picked ring drawn around the island"));
+        auto* ticks = item(QStringLiteral("previewIslandTicks"));
+        c->expect(ticks && ticks->isVisible() && ticks->property("tickCount").toInt() == slicing->islandLayers().size(),
+                  QStringLiteral("slider ticks at the island layers (%1 vs %2)")
+                      .arg(ticks ? ticks->property("tickCount").toInt() : -1)
+                      .arg(slicing->islandLayers().size()));
+        // One layer up: no ring for this island (only islands starting there).
+        int above = 0;
+        for (const auto& i : found) {
+            above += i.layer == isl.layer + 1 ? 1 : 0;
+        }
+        slicing->setCurrentLayer(isl.layer + 1);
+        c->expect(p->ringCount() == above, QStringLiteral("rings one layer up: %1 (expected %2)").arg(p->ringCount()).arg(above));
+        slicing->setCurrentLayer(isl.layer);
+        // ▶ and the ] key step through the list.
+        if (auto* nextButton = item(QStringLiteral("islandNext"))) {
+            click(nextButton);
+        }
+        const int n = int(found.size());
+        c->expect(slicing->pickedIsland() == std::min(1, n - 1),
+                  QStringLiteral("▶ picks the next island (%1)").arg(slicing->pickedIsland()));
+        p->forceActiveFocus();
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_BracketLeft, Qt::NoModifier, QStringLiteral("["));
+        QCoreApplication::sendEvent(p, &key);
+        c->expect(slicing->pickedIsland() == 0, QStringLiteral("[ picks the previous island (%1)").arg(slicing->pickedIsland()));
+        c->expect(slicing->currentLayer() == isl.layer, QStringLiteral("[ shows its layer"));
+        later(100);
+    });
+    // The SpaceMouse pans and zooms the preview (no rotation), the 3D camera stays.
+    auto eyeBefore = std::make_shared<QVector3D>();
+    auto rectBefore = std::make_shared<QRectF>();
+    auto zoomBefore = std::make_shared<double>(0);
+    auto sm = [=](float tx, float tz, float rz) {
+        resintinker::input::SpaceMouseState st;
+        st.tx = tx;
+        st.tz = tz;
+        st.rz = rz;
+        viewport->simulateSpaceMouse(st);
+    };
+    steps->push_back([=] {
+        const auto e = viewport->camera().eye();
+        *eyeBefore = QVector3D(float(e.x), float(e.y), float(e.z));
+        if (preview()) {
+            *rectBefore = preview()->imageRect();
+            *zoomBefore = preview()->zoom();
+        }
+        sm(0.6f, 0, 0); // slide right
+        later(400);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        LayerPreviewItem* p = preview();
+        if (p) {
+            c->expect(p->imageRect().x() > rectBefore->x() + 20,
+                      QStringLiteral("SpaceMouse slide pans the layer (%1 -> %2)").arg(rectBefore->x()).arg(p->imageRect().x()));
+            c->expect(std::abs(p->zoom() - *zoomBefore) < 1e-9, QStringLiteral("slide does not zoom"));
+            *rectBefore = p->imageRect();
+            *zoomBefore = p->zoom();
+        }
+        sm(0, 0.6f, 0); // push / pull
+        later(400);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        LayerPreviewItem* p = preview();
+        if (p) {
+            c->expect(std::abs(p->zoom() - *zoomBefore) > 0.05 * *zoomBefore,
+                      QStringLiteral("SpaceMouse push/pull zooms (%1 -> %2)").arg(*zoomBefore).arg(p->zoom()));
+            *rectBefore = p->imageRect();
+        }
+        sm(0, 0, 0.8f); // twist only
+        later(300);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        LayerPreviewItem* p = preview();
+        if (p) {
+            c->expect(p->imageRect() == *rectBefore, QStringLiteral("twist does not change the layer view"));
+        }
+        const auto e = viewport->camera().eye();
+        c->expect((QVector3D(float(e.x), float(e.y), float(e.z)) - *eyeBefore).length() < 1e-4f,
+                  QStringLiteral("3D camera unchanged while the preview is navigated"));
+        viewport->simulateSpaceMouseButton(0);
+        if (p) {
+            c->expect(std::abs(p->zoom() - 1.0) < 1e-9, QStringLiteral("first button fits the layer (%1)").arg(p->zoom()));
+            *rectBefore = p->imageRect();
+        }
+        prefs->setSpaceMouseCamera(false);
+        sm(0.6f, 0, 0);
+        later(300);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        if (LayerPreviewItem* p = preview()) {
+            c->expect(p->imageRect() == *rectBefore, QStringLiteral("SpaceMouse switched off: the layer view stays"));
+        }
+        prefs->setSpaceMouseCamera(true);
+        later(50);
     });
     // A click on the islands warning: Supports mode, the lowest island framed, islands shown at once.
     steps->push_back([=] {

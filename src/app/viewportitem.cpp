@@ -2,6 +2,7 @@
 
 #include "hollowcontroller.h"
 #include "islandcontroller.h"
+#include "layerpreviewitem.h"
 #include "preferences.h"
 #include "slicecontroller.h"
 #include "printercontroller.h"
@@ -1367,7 +1368,7 @@ void ViewportItem::onSpaceMouseMotion(const input::SpaceMouseState& state)
 {
     m_smRaw = {state.tx, state.ty, state.tz, state.rx, state.ry, state.rz};
     emit spaceMouseAxesChanged();
-    if (!window() || !window()->isActive() || !m_viewSettings.spaceMouseCamera) {
+    if (!spaceMouseAccepted()) {
         stopSpaceMouse();
         return;
     }
@@ -1378,15 +1379,54 @@ void ViewportItem::onSpaceMouseMotion(const input::SpaceMouseState& state)
         m_smActive = true;
         m_smClock.restart();
     }
-    update();
+    if (auto* preview = previewTarget()) {
+        preview->update(); // frames for the preview; the hidden 3D view is not redrawn
+    } else {
+        update();
+    }
+}
+
+bool ViewportItem::spaceMouseAccepted() const
+{
+    return window() && (m_smSimulated || window()->isActive()) && m_viewSettings.spaceMouseCamera;
+}
+
+LayerPreviewItem* ViewportItem::previewTarget() const
+{
+    auto* p = qobject_cast<LayerPreviewItem*>(m_layerPreview.data());
+    return p && p->isVisible() ? p : nullptr;
+}
+
+void ViewportItem::setLayerPreview(QQuickItem* item)
+{
+    if (item != m_layerPreview) {
+        m_layerPreview = item;
+        emit layerPreviewChanged();
+    }
+}
+
+void ViewportItem::simulateSpaceMouse(const input::SpaceMouseState& state)
+{
+    m_smSimulated = true;
+    onSpaceMouseMotion(state);
+    m_smSimulated = false;
+}
+
+void ViewportItem::simulateSpaceMouseButton(int index)
+{
+    m_smSimulated = true;
+    onSpaceMouseButton(index, true);
+    m_smSimulated = false;
 }
 
 void ViewportItem::onSpaceMouseButton(int index, bool pressed)
 {
-    if (!pressed || !window() || !window()->isActive() || !m_viewSettings.spaceMouseCamera) {
+    if (!pressed || !spaceMouseAccepted()) {
         return;
     }
-    if (index == 0) {
+    if (auto* preview = previewTarget(); preview && (index == 0 || index == 1)) {
+        preview->fit(); // Fit and Reset both fit the layer
+    } else if (index == 0) {
         fitView();
     } else if (index == 1) {
         resetView();
@@ -1451,6 +1491,22 @@ void ViewportItem::advanceSpaceMouse()
     const float dt = std::clamp(static_cast<float>(m_smClock.restart()) / 1000.0f, 0.0f, 0.05f);
     const core::Axes6 axes{
         {m_smState.tx, m_smState.ty, m_smState.tz, m_smState.rx, m_smState.ry, m_smState.rz}};
+    if (auto* preview = previewTarget()) {
+        // 2D layer view: pan and zoom only. Pan comes as a fraction of the view per second (distance 1).
+        core::Axes6 flat = axes;
+        flat.v[core::kAxisRx] = flat.v[core::kAxisRy] = flat.v[core::kAxisRz] = 0.0f;
+        const core::CameraDelta step = core::mapSpaceMouse(flat, m_spaceMouseSettings, dt, 1.0f);
+        if (step.isZero()) {
+            m_smActive = false; // released, inside the dead zone or rotation only: nothing to do
+            return;
+        } else {
+            // Object mode: the layer follows the cap (the camera delta moves the other way).
+            const double w = preview->width();
+            preview->navigate(-double(step.panX) * w, double(step.panY) * w, 1.0 / double(step.zoomFactor));
+        }
+        preview->update();
+        return;
+    }
     const core::CameraDelta delta =
         core::mapSpaceMouse(axes, m_spaceMouseSettings, dt, m_camera.speedDistance());
     if (delta.isZero()) {

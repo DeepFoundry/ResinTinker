@@ -89,8 +89,10 @@ Development options of the app (also usable for automated checks):
   Front, edge click, orbit center kept), clip reset for a new file; exit 0/1.
 - `--self-test-export-checks <png>`: Checks section in the Slice mode on a sphere: clean slice all ✓ (Export opens the
   save dialog at once), lifted model's island ⚠ with the export confirmation (Cancel, Export anyway), minimum island
-  size change without slicing, click to Supports (island framed, islands shown at once), model beyond the edge ⚠ and
-  click to Transform with it selected; exit 0/1.
+  size change without slicing, island list (expand, click → Layers preview at the island's layer, centred, ring by
+  pixels, slider ticks, ▶ and `[`), SpaceMouse in the preview via a simulated state (slide pans, push zooms, twist
+  ignored, 3D camera kept, button fits, switched off), click to Supports (island framed, islands shown at once), model
+  beyond the edge ⚠ and click to Transform with it selected; exit 0/1.
 - `--self-test-support-editing <png>`: automatic island check (quiet period, sphere bottom island, supported, jump,
   min size, off), Apply to selected + undo, tip drag (one undo step, cancel), G move with Enter/Esc, overhang tint
   by pixels from below; exit 0/1.
@@ -167,9 +169,13 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   `SliceController` (QML `Slicing`: job, outdated fingerprint, stats, `layerInfo` with the time to a layer; `autoSlice`
   bound to the Slice mode: debounced slicing when not current, `held` after a cancel/failure; `adopt()` takes the
   island check's slice (and islands) with the same fingerprint, and the check reuses a current Slice result and its
-  islands; every slice job also finds islands for `checks` — the Checks section before export, `goToCheck`),
+  islands; every slice job also finds islands for `checks` — the Checks section before export, `goToCheck`; island
+  list `islandModel` (`src/app/islandmodel.h`), `islandLayers` (slider ticks), `pickIsland`/`stepIsland` →
+  `islandPicked`, which the preview centres on and rings),
   `LayerPreviewItem` (QML `LayerPreview`; its layer slider is `LayerRangeSlider.qml` in single mode on the viewport's
-  right edge; rulers `qml/LayerRulers.qml`).
+  right edge; rulers `qml/LayerRulers.qml`; island rings in its scene graph node; `navigate()` for the SpaceMouse:
+  `ViewportItem.layerPreview` routes pan/zoom there while the preview is visible, rotation dropped, buttons fit;
+  `ViewportItem::simulateSpaceMouse` for self-tests).
 - `src/core/formats/registry.hpp` — output format registry (`FormatInfo`: extension, printers, versions, default,
   experimental; `FormatWriter` per family, `findFormat`/`writerFor`/`versionFor`); a printer profile's
   `outputFormat` + optional `formatVersion` pick the writer. `formats/anycubic.hpp` — Anycubic binary family

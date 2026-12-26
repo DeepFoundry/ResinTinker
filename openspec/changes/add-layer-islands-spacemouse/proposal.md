@@ -46,6 +46,6 @@ None.
   an island, SpaceMouse pan/zoom stepped per frame), `ViewportItem` (forwards SpaceMouse motion and buttons to the
   preview while it is shown), `qml/SlicePanel.qml` (expandable islands row), `qml/LayerRangeSlider.qml` (ticks),
   `qml/Main.qml` (`[` / `]`).
-- Self-tests: `--self-test-export-checks` (list, click to layer, stepping), a SpaceMouse-free check of the preview's
-  pan/zoom step in `--self-test-slice`.
+- Self-tests: `--self-test-export-checks` (list, click to layer, rings, ticks, stepping, SpaceMouse pan/zoom through
+  a simulated device state).
 - No core library changes; no networking.

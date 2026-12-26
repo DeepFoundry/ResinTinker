@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QMatrix4x4>
 #include <QPointF>
+#include <QPointer>
 #include <QQuickRhiItem>
 #include <QTimer>
 #include <QUrl>
@@ -97,6 +98,8 @@ class ViewportItem : public QQuickRhiItem
     Q_PROPERTY(QPointF sectionPos READ sectionPos NOTIFY sectionChanged)
     // View cube: camera right, up and back vectors in world space [rx, ry, rz, ux, uy, uz, bx, by, bz].
     Q_PROPERTY(QVariantList viewBasis READ viewBasis NOTIFY viewBasisChanged)
+    // While this item (the Layers preview) is visible, the SpaceMouse pans and zooms it instead of the camera.
+    Q_PROPERTY(QQuickItem* layerPreview READ layerPreview WRITE setLayerPreview NOTIFY layerPreviewChanged)
 
 public:
     explicit ViewportItem(QQuickItem* parent = nullptr);
@@ -133,6 +136,11 @@ public:
     double gizmoMaxHitMs() const { return m_gizmoMaxHitMs; }
     bool gizmoDragging() const { return m_gizmoDrag.handle != resintinker::core::GizmoHandle::None; }
     bool pivotVisible() const { return m_pivotVisible; }
+    QQuickItem* layerPreview() const { return m_layerPreview; }
+    void setLayerPreview(QQuickItem* item);
+    // For tests: SpaceMouse input as if it came from the device (the window need not be active).
+    void simulateSpaceMouse(const resintinker::input::SpaceMouseState& state);
+    void simulateSpaceMouseButton(int index);
     QPointF pivotPos() const { return m_pivotPos; }
     // For tests.
     const resintinker::core::OrbitCamera& camera() const { return m_camera; }
@@ -177,6 +185,7 @@ signals:
     void statsChanged();
     void spaceMouseConnectedChanged();
     void spaceMouseAxesChanged();
+    void layerPreviewChanged();
     void loadFailed(const QString& message);
     void benchmarkFinished(const QString& report);
     // Emitted after a zoom-to-cursor pick was applied; source is "model", "plate" or "target".
@@ -221,6 +230,8 @@ private:
     void onSpaceMouseButton(int index, bool pressed);
     void advanceSpaceMouse();
     void stopSpaceMouse();
+    bool spaceMouseAccepted() const; // window active (or a test) and the Camera block's switch on
+    class LayerPreviewItem* previewTarget() const; // the Layers preview while it is shown
     // Shows the orbit center marker (if enabled) and restarts its hide timer; updates its position.
     void touchPivotMarker();
     void updatePivotPos();
@@ -272,6 +283,8 @@ private:
     bool m_smActive = false;
     QElapsedTimer m_smClock;
     std::array<float, 6> m_smRaw{};
+    bool m_smSimulated = false;
+    QPointer<QQuickItem> m_layerPreview;
 
     // Navigation settings (copied from Preferences on change).
     resintinker::core::SpaceMouseSettings m_spaceMouseSettings;

@@ -264,8 +264,7 @@ void SliceController::detectIslands()
                 }
                 self->m_retiredDetects.push_back(std::move(self->m_detect));
                 self->m_detect.reset();
-                self->m_islands = std::move(found);
-                self->m_islandMinPixels = minPixels;
+                self->setIslands(std::move(found), minPixels);
                 emit self->checksChanged();
                 emit self->islandsDetected();
             },
@@ -616,9 +615,8 @@ void SliceController::setResult(std::shared_ptr<const core::SliceResult> result,
         m_retiredDetects.push_back(std::move(m_detect));
         m_detect.reset();
     }
-    m_islands = std::move(islands);
-    m_islandMinPixels = minPixels;
     m_result = result;
+    setIslands(std::move(islands), minPixels);
     m_resultFingerprint = fp;
     m_message.clear();
     m_exportMessage.clear();
@@ -654,6 +652,59 @@ void SliceController::cancel()
     m_message = tr("Slicing cancelled.");
     emit stateChanged();
     emit sliceFinished(false);
+}
+
+void SliceController::setIslands(std::vector<core::Island> islands, int minPixels)
+{
+    m_islands = std::move(islands);
+    m_islandMinPixels = minPixels;
+    m_islandModel.reset(m_islands, m_result ? m_result->layerHeightMm : 0.0);
+    m_islandLayers.clear();
+    for (const auto& i : m_islands) {
+        if (m_islandLayers.isEmpty() || m_islandLayers.back() != i.layer) {
+            m_islandLayers.push_back(i.layer); // sorted by layer
+        }
+    }
+    emit islandsChanged();
+    if (m_pickedIsland != -1) {
+        m_pickedIsland = -1;
+        emit pickedIslandChanged();
+    }
+}
+
+void SliceController::pickIsland(int index)
+{
+    if (!m_result || index < 0 || index >= int(m_islands.size())) {
+        return;
+    }
+    if (index != m_pickedIsland) {
+        m_pickedIsland = index;
+        emit pickedIslandChanged();
+    }
+    setPreviewActive(true);
+    setCurrentLayer(m_islands[std::size_t(index)].layer);
+    emit islandPicked(index);
+}
+
+void SliceController::stepIsland(int direction)
+{
+    const int n = int(m_islands.size());
+    if (n == 0 || direction == 0) {
+        return;
+    }
+    int next;
+    if (m_pickedIsland >= 0) {
+        next = std::clamp(m_pickedIsland + (direction > 0 ? 1 : -1), 0, n - 1);
+    } else if (direction > 0) {
+        const auto it = std::find_if(m_islands.begin(), m_islands.end(),
+                                     [&](const core::Island& i) { return i.layer >= m_currentLayer; });
+        next = it == m_islands.end() ? n - 1 : int(it - m_islands.begin());
+    } else {
+        const auto it = std::find_if(m_islands.rbegin(), m_islands.rend(),
+                                     [&](const core::Island& i) { return i.layer < m_currentLayer; });
+        next = it == m_islands.rend() ? 0 : int(m_islands.rend() - it) - 1;
+    }
+    pickIsland(next);
 }
 
 void SliceController::setPreviewActive(bool on)

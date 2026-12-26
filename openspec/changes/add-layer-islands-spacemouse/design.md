@@ -53,7 +53,7 @@ search per frame, a few hundred line vertices. Nothing approaches 16 ms for 10 0
 
 **Performance targets:** a preview frame with SpaceMouse motion keeps the per-frame update (no 100 ms stepping);
 picking an island shows its layer within the existing "time to a layer" budget of the preview. Measured in
-`--self-test-slice` (time from `pickIsland` to the layer shown, logged) and by hand with the SpaceMouse.
+`--self-test-export-checks` (time from the click to the layer shown, logged) and by hand with the SpaceMouse.
 
 ## Risks / Trade-offs
 

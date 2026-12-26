@@ -570,6 +570,7 @@ ApplicationWindow {
                 id: viewport
                 objectName: "viewport"
                 gizmoEnabled: window.mode === "transform"
+                layerPreview: layerPreview // the SpaceMouse pans and zooms it while it is shown
                 anchors.fill: parent
                 focus: true
                 Keys.onEscapePressed: Scene.clearSelection()
@@ -707,6 +708,8 @@ ApplicationWindow {
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_PageUp) { Slicing.currentLayer = Slicing.currentLayer + 10; event.accepted = true }
                         else if (event.key === Qt.Key_PageDown) { Slicing.currentLayer = Slicing.currentLayer - 10; event.accepted = true }
+                        else if (event.key === Qt.Key_BracketRight && !(event.modifiers & Qt.ControlModifier)) { Slicing.stepIsland(1); event.accepted = true }
+                        else if (event.key === Qt.Key_BracketLeft && !(event.modifiers & Qt.ControlModifier)) { Slicing.stepIsland(-1); event.accepted = true }
                     }
                 }
                 HoverHandler {
@@ -777,6 +780,7 @@ ApplicationWindow {
                 visible: window.mode === "slice" && Slicing.previewActive && Slicing.layerCount > 0
                 singleCount: Slicing.layerCount
                 singleValue: Slicing.currentLayer
+                singleTicks: Slicing.islandLayers
                 singleLabel: {
                     Slicing.stats
                     Preferences.lengthUnit // the label is in the display unit

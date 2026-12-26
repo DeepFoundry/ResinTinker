@@ -1,5 +1,6 @@
 #pragma once
 
+#include "islandmodel.h"
 #include "resintinker/core/islands.hpp"
 #include "resintinker/core/printstats.hpp"
 #include "resintinker/core/slicer.hpp"
@@ -59,6 +60,11 @@ class SliceController : public QObject
     // steepSupports); `confirm`: a warning that asks before exporting.
     Q_PROPERTY(QVariantList checks READ checks NOTIFY checksChanged)
     Q_PROPERTY(QStringList exportWarnings READ exportWarnings NOTIFY checksChanged)
+    // Islands of the current result for the Checks list, the distinct layers with islands (slider ticks) and the
+    // island picked in the list or by stepping (-1: none).
+    Q_PROPERTY(IslandModel* islandModel READ islandModel CONSTANT)
+    Q_PROPERTY(QList<int> islandLayers READ islandLayers NOTIFY islandsChanged)
+    Q_PROPERTY(int pickedIsland READ pickedIsland NOTIFY pickedIslandChanged)
 
 public:
     SliceController(SceneController* scene, PrinterController* printers, ResinController* resins,
@@ -137,6 +143,14 @@ public:
     // Islands of the current result (detected with `islandMinPixels()`; -1 while not detected yet).
     const std::vector<resintinker::core::Island>& islands() const { return m_islands; }
     int islandMinPixels() const { return m_islandMinPixels; }
+    IslandModel* islandModel() { return &m_islandModel; }
+    QList<int> islandLayers() const { return m_islandLayers; }
+    int pickedIsland() const { return m_pickedIsland; }
+    // Picks island `index` (list order): shows the Layers preview at its layer; the preview centres on it.
+    Q_INVOKABLE void pickIsland(int index);
+    // Picks the next (+1) or previous (-1) island; with none picked, the first island at or above the current
+    // layer (next) or the last one below it (previous).
+    Q_INVOKABLE void stepIsland(int direction);
 
 signals:
     void stateChanged();
@@ -157,6 +171,10 @@ signals:
     void checksChanged();
     void focusRequested(QVector3D point);
     void islandsDetected(); // tests
+    void islandsChanged();
+    void pickedIslandChanged();
+    // An island was picked: the preview centres on it.
+    void islandPicked(int index);
 
 private:
     struct Job;
@@ -189,6 +207,7 @@ private:
     void scheduleAuto();
     bool needsSlice() const;
     void setHeld(bool on);
+    void setIslands(std::vector<resintinker::core::Island> islands, int minPixels);
     void stopJob();
     void startSlice();
 
@@ -224,6 +243,9 @@ private:
     int m_jobsStarted = 0;
     std::vector<resintinker::core::Island> m_islands;
     int m_islandMinPixels = -1;
+    IslandModel m_islandModel;
+    QList<int> m_islandLayers;
+    int m_pickedIsland = -1;
     std::shared_ptr<DetectJob> m_detect;
     std::vector<std::shared_ptr<DetectJob>> m_retiredDetects;
 };
