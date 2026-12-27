@@ -381,6 +381,37 @@ Pane {
                     title: modelData.title
                     expanded: !Preferences.supportSectionCollapsed(modelData.id)
                     onExpandedChanged: Preferences.setSupportSectionCollapsed(modelData.id, !expanded)
+                    RowLayout {
+                        visible: section.modelData.id === "tip"
+                        Layout.fillWidth: true
+                        Rectangle {
+                            implicitWidth: 4
+                            Layout.fillHeight: true
+                            radius: 2
+                            color: palette.highlight
+                            opacity: root.isModified("contactShape") ? 1 : 0
+                        }
+                        Label {
+                            text: qsTr("Contact shape")
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            font.bold: root.isModified("contactShape")
+                        }
+                        ComboBox {
+                            objectName: "contactShape"
+                            Layout.preferredWidth: 120
+                            model: [{ value: "flat", text: qsTr("Flat") }, { value: "sphere", text: qsTr("Sphere") }]
+                            textRole: "text"
+                            valueRole: "value"
+                            currentIndex: Supports.values.contactShape === "sphere" ? 1
+                                          : Supports.values.contactShape === "flat" ? 0 : -1
+                            displayText: currentIndex < 0 ? "—" : currentText
+                            onActivated: Supports.setContactShape(currentValue)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 500
+                            ToolTip.text: qsTr("Flat: a disc sunk into the model. Sphere: a ball sunk into the model; it breaks off at a small patch and leaves a bump instead of a crater.")
+                        }
+                    }
                     Repeater {
                         model: Supports.fields.filter(f => f.group === section.modelData.id)
                         ValueRow {
@@ -405,17 +436,31 @@ Pane {
                 wrapMode: Text.WordWrap
                 opacity: 0.6
                 font.pointSize: 8.5
-                text: qsTr("Profile changes apply to new supports; placed supports keep their values.")
+                text: Supports.editingSelection
+                      ? qsTr("Editing the %n selected support(s): a change applies to all of them at once; — means they differ. Clear the selection to edit the profile for new supports.", "", Supports.selectedCount)
+                      : Preferences.supportLiveEdit
+                        ? qsTr("Profile changes apply to new supports; select supports to edit them live.")
+                        : qsTr("Profile changes apply to new supports; placed supports keep their values.")
+            }
+            CheckBox {
+                objectName: "supportLiveEdit"
+                text: qsTr("Live edit")
+                checked: Preferences.supportLiveEdit
+                onToggled: Preferences.supportLiveEdit = checked
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Show and edit the selected supports in these fields: every confirmed change, and a profile switch, applies to them at once (one undo step each). Turning it on applies the current values to the selection.")
             }
             Button {
                 objectName: "applyToSelected"
                 Layout.fillWidth: true
                 text: Supports.selectedCount > 0 ? qsTr("Apply to selected (%1)").arg(Supports.selectedCount)
                                                  : qsTr("Apply to selected")
-                enabled: Supports.selectedCount > 0
+                enabled: Supports.selectedCount > 0 && !Preferences.supportLiveEdit
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
-                ToolTip.text: qsTr("Set these profile values on the selected supports")
+                ToolTip.text: Preferences.supportLiveEdit ? qsTr("Live edit is on: changes already go to the selected supports")
+                                                          : qsTr("Set these profile values on the selected supports")
                 onClicked: Supports.applyToSelected()
             }
 

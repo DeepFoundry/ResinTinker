@@ -2855,6 +2855,74 @@ void runSupportEditingSelfTest(QQuickWindow* window, ViewportItem* viewport, Sce
         supports->resetEdits();
         later(50);
     });
+    // Live edit: turning it on applies the panel to the selection; then the panel shows the selected supports
+    // (differing values empty) and a committed change goes to all of them, one undo step each; typing alone does
+    // not; Apply to selected is disabled meanwhile.
+    steps->push_back([=] {
+        clickUp(6.0, 3.0);
+        const auto start = supportList();
+        const double oldStem = start[0].params.stemDiameter;
+        supports->setField(QStringLiteral("stemDiameter"), 1.4); // pending profile edit
+        prefs->setSupportLiveEdit(true);
+        c->expect(std::abs(supportList()[0].params.stemDiameter - 1.4) < 1e-9 && supportList()[1] == start[1],
+                  QStringLiteral("Live edit on: the pending edit goes to the selected support"));
+        auto* apply = findItem(window->contentItem(), QStringLiteral("applyToSelected"));
+        c->expect(apply && !apply->isEnabled(), QStringLiteral("Live edit: Apply to selected disabled"));
+        c->expect(supports->editingSelection() &&
+                      std::abs(supports->values().value(QStringLiteral("stemDiameter")).toDouble() - 1.4) < 1e-9,
+                  QStringLiteral("Live edit: the panel shows the selected support"));
+        auto* stemField = findItem(window->contentItem(), QStringLiteral("support_Stem diameter"));
+        const auto beforeTyping = supportList();
+        if (stemField) {
+            stemField->setProperty("text", QStringLiteral("1."));
+        }
+        c->expect(stemField && supportList() == beforeTyping,
+                  QStringLiteral("Live edit: typing alone changes nothing"));
+        clickUp(0.3, 0.2, true);
+        const QVariantMap mixed = supports->values();
+        c->expect(supports->selectedCount() == 2 &&
+                      std::isnan(mixed.value(QStringLiteral("stemDiameter")).toDouble()) &&
+                      mixed.value(QStringLiteral("contactShape")).toString() == QStringLiteral("flat"),
+                  QStringLiteral("Live edit: differing stems empty, the same shape shown"));
+        QElapsedTimer t;
+        t.start();
+        supports->setField(QStringLiteral("stemDiameter"), 1.2);
+        qInfo("self-test-support-editing: live edit apply %lld ms", static_cast<long long>(t.elapsed()));
+        c->expect(std::abs(supportList()[0].params.stemDiameter - 1.2) < 1e-9 &&
+                      std::abs(supportList()[1].params.stemDiameter - 1.2) < 1e-9 &&
+                      supportList()[1].params.tipLength == start[1].params.tipLength,
+                  QStringLiteral("Live edit: a set field goes to both, the others are kept"));
+        supports->setContactShape(QStringLiteral("sphere"));
+        c->expect(supportList()[0].params.contactShape == core::ContactShape::Sphere &&
+                      supportList()[1].params.contactShape == core::ContactShape::Sphere &&
+                      supportList()[0].params.penetration < supportList()[0].params.contactDiameter * 0.5,
+                  QStringLiteral("Live edit: contact shape applied, penetration reduced for the ball"));
+        scene->undo();
+        c->expect(supportList()[0].params.contactShape == core::ContactShape::Flat &&
+                      std::abs(supportList()[1].params.stemDiameter - 1.2) < 1e-9,
+                  QStringLiteral("Live edit: one undo step per change"));
+        scene->undo();
+        scene->undo();
+        c->expect(supportList() == start, QStringLiteral("Live edit: undo back to the start"));
+        const QString profile = supports->currentId();
+        supports->selectProfile(QStringLiteral("builtin:heavy"));
+        const double heavy = core::heavySupports().params.stemDiameter;
+        c->expect(std::abs(supportList()[0].params.stemDiameter - heavy) < 1e-9 &&
+                      std::abs(supportList()[1].params.stemDiameter - heavy) < 1e-9,
+                  QStringLiteral("Live edit: a profile switch applies"));
+        scene->undo();
+        prefs->setSupportLiveEdit(false);
+        supports->selectProfile(profile);
+        c->expect(!supports->editingSelection() &&
+                      std::abs(supports->values().value(QStringLiteral("stemDiameter")).toDouble() - oldStem) < 1e-9,
+                  QStringLiteral("Live edit off: the panel shows the profile again"));
+        supports->setField(QStringLiteral("stemDiameter"), 1.3);
+        c->expect(supportList() == start && apply && apply->isEnabled(),
+                  QStringLiteral("Live edit off: edits wait for Apply, which is enabled again"));
+        supports->resetEdits();
+        clickUp(6.0, 3.0);
+        later(50);
+    });
     // Tip drag: press on the selected tip (a horizontal ray from the side at the tip height), drag by rays
     // from below, release: one undo step. Then a cancelled drag.
     steps->push_back([=] {
@@ -3631,6 +3699,25 @@ void runHollowSelfTest(QQuickWindow* window, SceneController* scene, ResinContro
             c->expect(false, QStringLiteral("channel preview over the model"));
         }
         c->expect(!hollow->preview(), QStringLiteral("no preview after E stops"));
+        // Drag the selected channel's end up the side: the end slides, the hole stays; one undo; Esc cancels.
+        if (!holes().empty() && holes()[0].channels.size() == 1) {
+            const core::DrainHole before = holes()[0];
+            hollow->click(o, {1, 0, 0}, false);
+            c->expect(hollow->channelSelected(), QStringLiteral("channel selected by a click"));
+            c->expect(hollow->beginDrag(o, {1, 0, 0}), QStringLiteral("press on the selected channel starts a drag"));
+            hollow->drag(o + core::Vec3d{0, 0, 2}, {1, 0, 0});
+            hollow->endDrag(false);
+            const core::Vec3d end = worldOf(holes()[0].channels[0]);
+            c->expect(std::abs(end.z - 5.0) < 0.3 && end.x < center->x && holes()[0].at == before.at,
+                      QStringLiteral("channel end dragged to z %1, the hole kept").arg(end.z));
+            scene->undo();
+            c->expect(holes()[0] == before, QStringLiteral("one undo puts the channel end back"));
+            if (hollow->beginDrag(o, {1, 0, 0})) {
+                hollow->drag(o + core::Vec3d{0, 0, 2}, {1, 0, 0});
+                hollow->cancel();
+            }
+            c->expect(holes()[0] == before && !hollow->dragging(), QStringLiteral("Esc cancels the channel drag"));
+        }
         waitFor(checked(0), 30000, QStringLiteral("channel opens the cavity"));
     });
     // Real slice: a ring in the middle layer, no closed cavity.

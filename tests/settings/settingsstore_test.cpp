@@ -196,6 +196,7 @@ TEST_F(SettingsStoreTest, View)
         v.mouseCamera = false;
         v.spaceMouseCamera = false;
         v.avoidCrossing = false;
+        v.supportLiveEdit = true;
         v.rightPanelCollapsed = true;
         v.supportCollapsed = {"tip", "raft"};
         v.setMode(core::ViewCategory::Holes, core::Visibility::Visible);
@@ -218,6 +219,8 @@ TEST_F(SettingsStoreTest, View)
     EXPECT_FALSE(v.mouseCamera);
     EXPECT_FALSE(v.spaceMouseCamera);
     EXPECT_FALSE(v.avoidCrossing);
+    EXPECT_TRUE(v.supportLiveEdit);
+    EXPECT_FALSE(core::ViewSettings{}.supportLiveEdit);
     EXPECT_FALSE(v.leftPanelCollapsed);
     EXPECT_TRUE(v.rightPanelCollapsed);
     EXPECT_EQ(v.supportCollapsed, (std::vector<std::string>{"tip", "raft"}));

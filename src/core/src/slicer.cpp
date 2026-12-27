@@ -162,6 +162,74 @@ private:
     std::vector<Crossing> m_cross;
 };
 
+// Pixel lookup in an RLE layer (binary search over run starts), for classifying outline segments.
+class RunSampler
+{
+public:
+    explicit RunSampler(const LayerImage& img) : m_img(img)
+    {
+        m_starts.reserve(img.runs().size());
+        std::uint64_t pos = 0;
+        for (const LayerRun& r : img.runs()) {
+            m_starts.push_back(pos);
+            pos += r.length;
+        }
+    }
+    [[nodiscard]] std::uint8_t at(double x, double y) const
+    {
+        if (x < 0 || y < 0 || x >= m_img.width() || y >= m_img.height() || m_starts.empty()) {
+            return 0;
+        }
+        const std::uint64_t pos = std::uint64_t(y) * std::uint64_t(m_img.width()) + std::uint64_t(x);
+        const auto it = std::upper_bound(m_starts.begin(), m_starts.end(), pos);
+        return m_img.runs()[std::size_t(it - m_starts.begin()) - 1].value;
+    }
+
+private:
+    const LayerImage& m_img;
+    std::vector<std::uint64_t> m_starts;
+};
+
+// Keeps the parts of the outline segments (pixel space) that lie on the boundary of the filled image: overlapping
+// solids (e.g. raft pads of neighbouring supports) leave segments inside the union, and shrinking around those
+// would cut seams into the solid. A piece is on the boundary when the image is dark 1.5 px to either side of it.
+void keepBoundarySegments(std::vector<std::array<float, 4>>& segments, const LayerImage& filled)
+{
+    const RunSampler sample(filled);
+    std::vector<std::array<float, 4>> kept;
+    kept.reserve(segments.size());
+    for (const auto& s : segments) {
+        const double dx = s[2] - s[0], dy = s[3] - s[1];
+        const double len = std::hypot(dx, dy);
+        if (len < 1e-9) {
+            continue;
+        }
+        const double nx = -dy / len * 1.5, ny = dx / len * 1.5;
+        const int pieces = std::max(1, int(std::ceil(len / 2.0)));
+        int runStart = -1; // first piece of the current run of boundary pieces
+        auto flush = [&](int end) {
+            if (runStart >= 0) {
+                const float t0 = float(runStart) / float(pieces), t1 = float(end) / float(pieces);
+                kept.push_back({float(s[0] + dx * t0), float(s[1] + dy * t0), float(s[0] + dx * t1),
+                                float(s[1] + dy * t1)});
+                runStart = -1;
+            }
+        };
+        for (int k = 0; k < pieces; ++k) {
+            const double t = (k + 0.5) / pieces;
+            const double mx = s[0] + dx * t, my = s[1] + dy * t;
+            const bool boundary = sample.at(mx + nx, my + ny) < 128 || sample.at(mx - nx, my - ny) < 128;
+            if (boundary && runStart < 0) {
+                runStart = k;
+            } else if (!boundary) {
+                flush(k);
+            }
+        }
+        flush(pieces);
+    }
+    segments = std::move(kept);
+}
+
 // Capsules around oriented outline segments (pixel space): the band ∂F ⊕ disc(r) as counter-clockwise polygons, r in
 // mm converted per axis. Appended to `edges` with the same winding convention as the fill (nonzero union). The arcs
 // use as few vertices as keep the chord error under half a pixel.
@@ -451,6 +519,9 @@ bool rasterizeObjects(const SliceInput& in, const std::vector<const SliceObject*
                     }
                 }
                 out[std::size_t(layer)] = raster.rasterize(edges);
+                if (offset < 0 && !outline.empty()) {
+                    keepBoundarySegments(outline, out[std::size_t(layer)]);
+                }
                 if (offset != 0 && !outline.empty()) {
                     band.clear();
                     appendCapsules(outline, std::abs(offset), sx, sy, band);

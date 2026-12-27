@@ -71,6 +71,69 @@ SupportController::SupportController(const QString& profileDirectory, SceneContr
     s_instance = this;
     loadProfile(SupportProfileStore::defaultId());
     connect(m_scene, &SceneController::objectsChanged, this, &SupportController::onSceneChanged);
+    if (Preferences* prefs = Preferences::instance()) {
+        m_liveEdit = prefs->supportLiveEdit();
+        // Turning Live edit on applies the panel to the selected supports (like Apply), then shows them.
+        connect(prefs, &Preferences::viewChanged, this, [this, prefs] {
+            if (prefs->supportLiveEdit() == m_liveEdit) {
+                return;
+            }
+            m_liveEdit = prefs->supportLiveEdit();
+            if (m_liveEdit && !m_selection.empty() && m_effective.params.validate().empty()) {
+                applyToSelected();
+            }
+            emit valuesChanged();
+        });
+    }
+    connect(this, &SupportController::selectionChanged, this, [this] {
+        if (m_liveEdit) {
+            emit valuesChanged();
+        }
+    });
+}
+
+bool SupportController::editingSelection() const
+{
+    return m_liveEdit && !m_selection.empty();
+}
+
+std::vector<const core::Support*> SupportController::selectedSupports() const
+{
+    std::vector<const core::Support*> out;
+    for (const auto& [objId, sid] : m_selection) {
+        const core::SceneObject* obj = m_scene->scene().find(objId);
+        if (const core::Support* s = obj && obj->supports ? obj->supports->find(sid) : nullptr) {
+            out.push_back(s);
+        }
+    }
+    return out;
+}
+
+bool SupportController::editSelected(const std::function<void(core::SupportParams&)>& change)
+{
+    std::vector<std::pair<core::ObjectId, core::Support>> changed;
+    for (const auto& [objId, sid] : m_selection) {
+        const core::SceneObject* obj = m_scene->scene().find(objId);
+        const core::Support* s = obj && obj->supports ? obj->supports->find(sid) : nullptr;
+        if (!s) {
+            continue;
+        }
+        core::Support next = *s;
+        change(next.params);
+        if (const std::string error = next.params.validate(); !error.empty()) {
+            setMessage(tr("Not applied: %1").arg(QString::fromStdString(error)));
+            emit valuesChanged(); // the field shows the supports' value again
+            return false;
+        }
+        if (!(next.params == s->params)) {
+            changed.push_back({objId, next});
+        }
+    }
+    if (!changed.empty() && m_scene->scene().setSupports(changed)) {
+        m_scene->supportsEdited();
+    }
+    emit valuesChanged();
+    return true;
 }
 
 SupportController::~SupportController()
@@ -305,6 +368,9 @@ void SupportController::onSceneChanged()
     }
     emit countsChanged();
     emit plateChanged();
+    if (editingSelection()) {
+        emit valuesChanged(); // undo/redo of the selected supports
+    }
 }
 
 // --- geometry ------------------------------------------------------------------------------------------
@@ -1081,19 +1147,43 @@ QVariantList SupportController::fields() const
 QVariantMap SupportController::values() const
 {
     QVariantMap m;
+    if (editingSelection()) {
+        const auto list = selectedSupports();
+        for (const auto& f : core::supportFields()) {
+            const bool same = std::all_of(list.begin(), list.end(), [&](const core::Support* s) {
+                return s->params.*f.member == list.front()->params.*f.member;
+            });
+            m.insert(QString::fromLatin1(f.key),
+                     !list.empty() && same ? list.front()->params.*f.member : qQNaN());
+        }
+        const bool sameShape = std::all_of(list.begin(), list.end(), [&](const core::Support* s) {
+            return s->params.contactShape == list.front()->params.contactShape;
+        });
+        m.insert(QStringLiteral("contactShape"),
+                 !list.empty() && sameShape ? QString::fromLatin1(core::contactShapeName(list.front()->params.contactShape))
+                                            : QString());
+        return m;
+    }
     for (const auto& f : core::supportFields()) {
         m.insert(QString::fromLatin1(f.key), m_effective.params.*f.member);
     }
+    m.insert(QStringLiteral("contactShape"), QString::fromLatin1(core::contactShapeName(m_effective.params.contactShape)));
     return m;
 }
 
 QStringList SupportController::modifiedFields() const
 {
     QStringList l;
+    if (editingSelection()) {
+        return l; // the panel shows the selected supports, not the profile
+    }
     for (const auto& f : core::supportFields()) {
         if (m_effective.params.*f.member != m_stored.params.*f.member) {
             l << QString::fromLatin1(f.key);
         }
+    }
+    if (m_effective.params.contactShape != m_stored.params.contactShape) {
+        l << QStringLiteral("contactShape");
     }
     return l;
 }
@@ -1101,6 +1191,9 @@ QStringList SupportController::modifiedFields() const
 QVariantMap SupportController::fieldErrors() const
 {
     QVariantMap m;
+    if (editingSelection()) {
+        return m;
+    }
     for (const auto& e : m_effective.validate()) {
         m.insert(QString::fromStdString(e.field), QString::fromStdString(e.message));
     }
@@ -1123,6 +1216,10 @@ void SupportController::loadProfile(const QString& id)
 void SupportController::selectProfile(const QString& id)
 {
     loadProfile(id);
+    if (editingSelection() && m_effective.params.validate().empty()) {
+        applyToSelected();
+        emit valuesChanged();
+    }
 }
 
 bool SupportController::setField(const QString& key, double value)
@@ -1132,12 +1229,38 @@ bool SupportController::setField(const QString& key, double value)
             if (!std::isfinite(value) || value < f.min || value > f.max) {
                 return false;
             }
+            if (editingSelection()) {
+                const auto member = f.member;
+                return editSelected([member, value](core::SupportParams& p) { p.*member = value; });
+            }
             m_effective.params.*f.member = value;
             emit valuesChanged();
             return true;
         }
     }
     return false;
+}
+
+void SupportController::setContactShape(const QString& name)
+{
+    const core::ContactShape shape = core::contactShapeFromName(name.toStdString());
+    // A ball needs a penetration below its radius (the built-in Light and Medium values are deeper): half of it.
+    const auto setShape = [shape](core::SupportParams& p) {
+        p.contactShape = shape;
+        const double r = p.contactDiameter * 0.5;
+        if (shape == core::ContactShape::Sphere && p.penetration >= r) {
+            p.penetration = std::round(r * 50.0) / 100.0;
+        }
+    };
+    if (editingSelection()) {
+        editSelected(setShape);
+        return;
+    }
+    if (shape == m_effective.params.contactShape) {
+        return;
+    }
+    setShape(m_effective.params);
+    emit valuesChanged();
 }
 
 void SupportController::resetEdits()

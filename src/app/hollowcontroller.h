@@ -190,6 +190,7 @@ private:
         resintinker::core::HoleId hole = 0;
         bool rotate = false;
         resintinker::core::Vec3d planePoint, planeNormal; // rotate: the handle's drag plane
+        int channel = -1; // >= 0: the end of this channel slides, not the hole
     };
     struct Cache
     {

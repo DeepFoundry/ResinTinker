@@ -12,7 +12,7 @@ std::vector<std::pair<QString, core::SupportProfile>> SupportTraits::builtins()
 const QStringList& SupportTraits::knownKeys()
 {
     static const QStringList keys = [] {
-        QStringList k{QStringLiteral("name")};
+        QStringList k{QStringLiteral("name"), QStringLiteral("contactShape")};
         for (const auto& f : core::supportFields()) {
             k << QString::fromLatin1(f.key);
         }
@@ -27,6 +27,9 @@ void SupportTraits::write(QJsonObject& o, const core::SupportProfile& p)
     for (const auto& f : core::supportFields()) {
         o.insert(QString::fromLatin1(f.key), p.params.*f.member);
     }
+    if (p.params.contactShape != core::ContactShape::Flat) {
+        o.insert(QStringLiteral("contactShape"), QString::fromLatin1(core::contactShapeName(p.params.contactShape)));
+    }
 }
 
 void SupportTraits::read(const QJsonObject& o, core::SupportProfile& p)
@@ -40,6 +43,8 @@ void SupportTraits::read(const QJsonObject& o, core::SupportProfile& p)
             p.params.*f.member = v.toDouble();
         }
     }
+    p.params.contactShape =
+        core::contactShapeFromName(o.value(QStringLiteral("contactShape")).toString().toStdString());
 }
 
 } // namespace resintinker::settings

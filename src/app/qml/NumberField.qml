@@ -50,6 +50,8 @@ TextField {
         return step
     }
     function format(v) {
+        if (isNaN(v))
+            return "" // no single value (e.g. selected supports that differ): the placeholder shows
         const d = shownDecimals()
         const s = Number(toShown(v)).toFixed(d)
         return s === "-" + Number(0).toFixed(d) ? Number(0).toFixed(d) : s
@@ -84,6 +86,8 @@ TextField {
     function stepBy(direction, modifiers) {
         const base = editingText && !isNaN(parsed()) ? parsed() : toShown(value)
         editingText = false
+        if (isNaN(base))
+            return
         committed(toStored(base + direction * shownStep() * ((modifiers & Qt.ShiftModifier) ? 10 : 1)))
     }
 
@@ -94,6 +98,7 @@ TextField {
     }
 
     text: format(value)
+    placeholderText: isNaN(value) ? "—" : ""
     horizontalAlignment: TextInput.AlignRight
     selectByMouse: true
     implicitWidth: 90

@@ -336,6 +336,8 @@ TEST(Project, SupportsRoundTrip)
     doc.plates[0].supportPlate.raftGap = 1.5;
     set->supports[1].params.braceMaxLinks = 5;
     set->supports[1].params.braceDiameter = 0.9;
+    set->supports[2].params.contactShape = core::ContactShape::Sphere; // flat ones are written without the key
+    set->supports[2].params.penetration = 0.1;
 
     project::ProjectDoc back;
     QString error;

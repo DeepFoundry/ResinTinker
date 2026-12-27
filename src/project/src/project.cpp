@@ -130,6 +130,10 @@ QJsonObject supportsToJson(const core::SupportSet& set)
         for (const auto& f : core::supportFields()) {
             params.insert(QString::fromLatin1(f.key), s.params.*f.member);
         }
+        if (s.params.contactShape != core::ContactShape::Flat) {
+            params.insert(QStringLiteral("contactShape"),
+                          QString::fromLatin1(core::contactShapeName(s.params.contactShape)));
+        }
         QJsonObject o{{QStringLiteral("id"), static_cast<qint64>(s.id)},
                       {QStringLiteral("kind"), s.kind == core::SupportKind::Bridge
                                                    ? QStringLiteral("bridge")
@@ -288,6 +292,8 @@ bool supportsFromJson(const QJsonObject& o, core::SupportSet& set)
                 s.params.*f.member = pv.toDouble();
             }
         }
+        s.params.contactShape =
+            core::contactShapeFromName(params.value(QStringLiteral("contactShape")).toString().toStdString());
         if (!s.params.validate().empty()) {
             return false;
         }

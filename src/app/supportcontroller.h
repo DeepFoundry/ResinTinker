@@ -6,6 +6,8 @@
 #include "resintinker/settings/supportprofilestore.hpp"
 
 #include <QObject>
+
+#include <functional>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -50,6 +52,7 @@ class SupportController : public QObject
     Q_PROPERTY(bool currentBuiltin READ currentBuiltin NOTIFY currentChanged)
     Q_PROPERTY(QVariantList fields READ fields CONSTANT)
     Q_PROPERTY(QVariantMap values READ values NOTIFY valuesChanged)
+    Q_PROPERTY(bool editingSelection READ editingSelection NOTIFY valuesChanged)
     Q_PROPERTY(QStringList modifiedFields READ modifiedFields NOTIFY valuesChanged)
     Q_PROPERTY(QVariantMap fieldErrors READ fieldErrors NOTIFY valuesChanged)
     // Plate.
@@ -126,6 +129,8 @@ public:
     // the first one, or nothing when there is none.
     std::optional<resintinker::core::Vec3d> selectProblems(bool steep);
     Q_INVOKABLE bool setField(const QString& key, double value);
+    // "flat" or "sphere".
+    Q_INVOKABLE void setContactShape(const QString& name);
     Q_INVOKABLE void resetEdits();
     Q_INVOKABLE QVariantMap saveProfile();
     Q_INVOKABLE QVariantMap saveProfileAs(const QString& name);
@@ -144,6 +149,10 @@ public:
     bool moving() const { return m_move.has_value(); }
     // Current profile values onto the selected supports (one undo step). Returns how many changed.
     Q_INVOKABLE int applyToSelected();
+    // Live edit (Preferences.supportLiveEdit) with supports selected: the panel shows and edits the selected
+    // supports (a field that differs among them is NaN / "" until set); the profile for new supports is kept
+    // and comes back when nothing is selected.
+    Q_INVOKABLE bool editingSelection() const;
 
     // Part drags (one undo step each). Edit: a press on a tip of a selected support moves only that contact
     // point; on its trunk, the trunk (horizontally). Free edit: `handle` (index into handles()) moves a trunk
@@ -305,6 +314,11 @@ private:
                                                      resintinker::core::Vec3d planePoint,
                                                      resintinker::core::Vec3d planeNormal) const;
     std::vector<std::pair<resintinker::core::ObjectId, resintinker::core::SupportId>> m_selection;
+    bool m_liveEdit = false;
+    // Live edit: sets `change` on every selected support as one undo step; false (with a message) when a result
+    // is invalid.
+    bool editSelected(const std::function<void(resintinker::core::SupportParams&)>& change);
+    std::vector<const resintinker::core::Support*> selectedSupports() const;
     std::unordered_map<resintinker::core::ObjectId, Cache> m_display;
     std::unordered_map<resintinker::core::ObjectId, Cache> m_slice;
     std::shared_ptr<const resintinker::core::Mesh> m_ghost;

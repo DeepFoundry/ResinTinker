@@ -608,6 +608,13 @@ void Preferences::setSupportAvoidCrossing(bool value)
     updateView(v);
 }
 
+void Preferences::setSupportLiveEdit(bool value)
+{
+    auto v = m_view;
+    v.supportLiveEdit = value;
+    updateView(v);
+}
+
 void Preferences::setViewCursorSection(bool value)
 {
     auto v = m_view;

@@ -799,6 +799,47 @@ std::set<std::pair<core::SupportId, core::SupportId>> pairsOf(const std::vector<
 }
 } // namespace
 
+TEST(ContactShape, SphereSinksByThePenetration)
+{
+    core::SupportParams p = core::mediumSupports().params; // contact 0.35 mm
+    p.contactShape = core::ContactShape::Sphere;
+    p.penetration = 0.1;
+    ASSERT_EQ(p.validate(), "");
+    // Contact at the origin under an overhang (normal down): the ball reaches 0.1 mm up into the model and is
+    // 0.35 mm wide.
+    const core::Mesh m = core::buildTipPreview({0, 0, 0}, {0, 0, -1}, p);
+    double top = -1e9, minX = 1e9, maxX = -1e9;
+    const auto& pos = m.positions();
+    for (std::size_t i = 0; i + 2 < pos.size(); i += 3) {
+        top = std::max(top, double(pos[i + 2]));
+        if (pos[i + 2] > -0.2) {
+            minX = std::min(minX, double(pos[i]));
+            maxX = std::max(maxX, double(pos[i]));
+        }
+    }
+    EXPECT_NEAR(top, 0.1, 0.01);
+    EXPECT_NEAR(maxX - minX, 0.35, 0.02);
+    // Flat: the disc's face is at the penetration too, but no wider than the contact.
+    p.contactShape = core::ContactShape::Flat;
+    const core::Mesh f = core::buildTipPreview({0, 0, 0}, {0, 0, -1}, p);
+    double flatTop = -1e9;
+    for (std::size_t i = 2; i < f.positions().size(); i += 3) {
+        flatTop = std::max(flatTop, double(f.positions()[i]));
+    }
+    EXPECT_NEAR(flatTop, 0.1, 1e-6);
+
+    // Too deep for the ball.
+    p.contactShape = core::ContactShape::Sphere;
+    p.penetration = 0.2;
+    EXPECT_EQ(p.validate(), "penetration must be less than the contact radius for a sphere");
+    core::SupportProfile prof{"x", p, {}};
+    const auto errors = prof.validate();
+    ASSERT_EQ(errors.size(), 1u);
+    EXPECT_EQ(errors[0].field, "penetration");
+    EXPECT_EQ(core::contactShapeFromName("sphere"), core::ContactShape::Sphere);
+    EXPECT_EQ(core::contactShapeFromName("cube"), core::ContactShape::Flat);
+}
+
 TEST(Bracing, LongTrunksGetEqualBays)
 {
     Trunks t;
@@ -899,6 +940,26 @@ TEST(Bracing, LinkLimitTakesTheNearest)
     }
     EXPECT_EQ(withCentre, 2);
     EXPECT_TRUE(pairs.count({1, 2}) && pairs.count({1, 3})); // the 4 mm and 5 mm neighbours
+}
+
+TEST(Bracing, TallNeighbourFirst)
+{
+    core::SupportParams one = core::mediumSupports().params;
+    one.braceMaxLinks = 1;
+    Trunks t;
+    t.add(0, 0, kSpanTop + 25.0, one);  // 1: centre
+    t.add(4, 0, kSpanTop + 12.0);       // 2: near, 12 mm common span -> 2 bays
+    t.add(0, 7, kSpanTop + 25.0);       // 3: farther, 25 mm -> 3 bays
+    EXPECT_EQ(pairsOf(core::planBraces(t.supports, t.built, {})),
+              (std::set<std::pair<core::SupportId, core::SupportId>>{{1, 3}, {2, 3}}));
+
+    // A neighbour too short for a bay does not use up the link.
+    Trunks u;
+    u.add(0, 0, kSpanTop + 25.0, one);
+    u.add(3, 0, kSpanTop + 8.0);
+    u.add(0, 6, kSpanTop + 25.0);
+    EXPECT_EQ(pairsOf(core::planBraces(u.supports, u.built, {})),
+              (std::set<std::pair<core::SupportId, core::SupportId>>{{1, 3}}));
 }
 
 TEST(Bracing, DeterministicForAnyOrder)
