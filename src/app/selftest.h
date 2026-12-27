@@ -127,6 +127,19 @@ void runAutoSliceSelfTest(QQuickWindow* window, SceneController* scene, ResinCon
 void runExportChecksSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneController* scene,
                              SliceController* slicing, const QString& screenshot);
 
+// --self-test-plates: needs one model (sphere; handle.stl next to the screenshot is added) and isolated --config/--profiles-dir/--recovery-dir.
+// Plates (add-multiple-plates): add/switch (only the active plate shown and selectable, no vertex upload, switch
+// time), move keeps the position, undo on another plate switches back, rename plates and models in place, raft/lift
+// and own lift and speed per plate, delete with confirmation + undo, viewport context menu, Export all (files,
+// report, cancel, GUI responsive), project round trip; exit 0/1.
+// Place on face (L, hover, click, Esc), Lay flat on two models (one undo), sinking (Z limit, no volume warning, note),
+// face and hover timings, no vertex upload; exit 0/1.
+void runPlaceSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneController* scene,
+                      TransformController* transform, const QString& screenshot);
+void runPlatesSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneController* scene,
+                       SliceController* slicing, ResinController* resins, ProjectController* project,
+                       const QString& screenshot);
+
 // --self-test-view: needs one model (asymmetric sphere) and isolated --config/--profiles-dir/--recovery-dir.
 // View block: hide / fade each category (pixel checks), buttons in the panel, persistence, clicks through
 // hidden supports, hidden models not clickable, slicing unaffected, no vertex upload on toggles; exit 0/1.

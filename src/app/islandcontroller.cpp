@@ -153,7 +153,7 @@ void IslandController::start()
         return;
     }
     SceneController* scene = SceneController::instance();
-    if (!scene || scene->scene().objects().empty()) {
+    if (!scene || !scene->scene().anyShown()) {
         clear();
         m_checked = true;
         m_resultFingerprint = m_slicing->fingerprint();

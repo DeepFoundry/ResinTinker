@@ -89,7 +89,8 @@ public:
     // False when the project has no file yet (the caller asks for one and calls saveAs).
     Q_INVOKABLE bool save();
     Q_INVOKABLE void saveAs(const QUrl& url);
-    // Writes a self-contained copy (every model embedded); the open project keeps its file and state.
+    // Save As with every model embedded (self-contained); the project continues with the bundle and its
+    // embedded models.
     Q_INVOKABLE void saveBundle(const QUrl& url);
     Q_INVOKABLE void cancel();
     // Model list rows.

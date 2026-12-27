@@ -262,6 +262,9 @@ core::ViewSettings SettingsStore::loadView() const
     r.islands = readBool(*m_settings, QStringLiteral("view/islands"), r.islands);
     r.trapped = readBool(*m_settings, QStringLiteral("view/trapped"), r.trapped);
     r.cursorSection = readBool(*m_settings, QStringLiteral("view/cursorSection"), r.cursorSection);
+    r.mouseCamera = readBool(*m_settings, QStringLiteral("view/mouseCamera"), r.mouseCamera);
+    r.spaceMouseCamera = readBool(*m_settings, QStringLiteral("view/spaceMouseCamera"), r.spaceMouseCamera);
+    r.avoidCrossing = readBool(*m_settings, QStringLiteral("ui/supportAvoidCrossing"), r.avoidCrossing);
     r.supportCollapsed.clear();
     for (const QString& id : m_settings->value(QStringLiteral("ui/supportCollapsed")).toStringList()) {
         r.supportCollapsed.push_back(id.toStdString());
@@ -294,6 +297,9 @@ void SettingsStore::save(const core::ViewSettings& v)
     m_settings->setValue(QStringLiteral("view/islandMinPixels"), clamped.islandMinPixels);
     m_settings->setValue(QStringLiteral("view/trapped"), clamped.trapped);
     m_settings->setValue(QStringLiteral("view/cursorSection"), clamped.cursorSection);
+    m_settings->setValue(QStringLiteral("view/mouseCamera"), clamped.mouseCamera);
+    m_settings->setValue(QStringLiteral("view/spaceMouseCamera"), clamped.spaceMouseCamera);
+    m_settings->setValue(QStringLiteral("ui/supportAvoidCrossing"), clamped.avoidCrossing);
     QStringList collapsed;
     for (const std::string& id : clamped.supportCollapsed) {
         collapsed.append(QString::fromStdString(id));

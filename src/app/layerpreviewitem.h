@@ -2,6 +2,7 @@
 
 #include <QImage>
 #include <QQuickItem>
+#include <vector>
 #include <QtQml/qqmlregistration.h>
 
 // 2D view of one sliced layer (from the `Slicing` singleton's result): fitted into the item, plate seen from
@@ -28,6 +29,12 @@ public:
     double plateWidthMm() const { return m_plateWidthMm; }
     double plateDepthMm() const { return m_plateDepthMm; }
     Q_INVOKABLE void fit();
+    // Pans by (dx, dy) item pixels and zooms by `factor` around the item centre (SpaceMouse).
+    void navigate(double dx, double dy, double factor);
+    // Item position of a plate point (world X/Y in mm, plate centre at 0); for tests and the rings.
+    Q_INVOKABLE QPointF itemPos(double x, double y) const;
+    // Island rings drawn on the shown layer (for tests): count and whether the picked island is among them.
+    Q_INVOKABLE int ringCount() const { return int(m_rings.size()); }
     // Last decode + upload preparation time in ms (for tests).
     Q_INVOKABLE double lastDecodeMs() const { return m_decodeMs; }
     Q_INVOKABLE int pixelAt(int x, int y) const; // decoded value, -1 outside
@@ -47,6 +54,8 @@ protected:
 
 private:
     void reload();
+    void updateRings();       // islands of the shown layer
+    void centreOn(int island); // picked island: centred, zoomed in to at least kIslandZoom
     QRectF baseRect() const; // fitted rect at zoom 1
 
     int m_layer = 0;
@@ -60,4 +69,15 @@ private:
     double m_decodeMs = 0;
     double m_plateWidthMm = 0;
     double m_plateDepthMm = 0;
+    struct Ring
+    {
+        double x, y;     // world mm
+        double radiusMm; // from the island area
+        bool picked;
+    };
+    std::vector<Ring> m_rings;
+
+public:
+    static constexpr double kIslandZoom = 4.0;
+    static constexpr double kMinRingPx = 12.0;
 };

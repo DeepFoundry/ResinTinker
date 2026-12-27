@@ -4,6 +4,8 @@
 
 #include <QElapsedTimer>
 #include <QQuickWindow>
+#include <QSGFlatColorMaterial>
+#include <QSGGeometryNode>
 #include <QSGImageNode>
 #include <QSGTexture>
 #include <algorithm>
@@ -16,6 +18,9 @@ LayerPreviewItem::LayerPreviewItem(QQuickItem* parent) : QQuickItem(parent)
     setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
     if (auto* s = SliceController::instance()) {
         connect(s, &SliceController::resultChanged, this, &LayerPreviewItem::reload);
+        connect(s, &SliceController::islandsChanged, this, &LayerPreviewItem::updateRings);
+        connect(s, &SliceController::pickedIslandChanged, this, &LayerPreviewItem::updateRings);
+        connect(s, &SliceController::islandPicked, this, &LayerPreviewItem::centreOn);
     }
 }
 
@@ -25,6 +30,7 @@ void LayerPreviewItem::setLayerIndex(int layer)
         m_layer = layer;
         emit layerIndexChanged();
         reload();
+        updateRings();
     }
 }
 
@@ -43,6 +49,7 @@ void LayerPreviewItem::reload()
         m_plateWidthMm = result->width * result->pixelWidthMm;
         m_plateDepthMm = result->height * result->pixelDepthMm;
         emit viewChanged(); // aspect may differ
+        updateRings();
     }
     QElapsedTimer t;
     t.start();
@@ -100,6 +107,59 @@ QRectF LayerPreviewItem::imageRect() const
     return {tl, b.size() * m_zoom};
 }
 
+void LayerPreviewItem::updateRings()
+{
+    m_rings.clear();
+    auto* s = SliceController::instance();
+    if (s && s->result()) {
+        const auto& islands = s->islands();
+        const auto lo = std::lower_bound(islands.begin(), islands.end(), m_layer,
+                                         [](const auto& i, int layer) { return i.layer < layer; });
+        for (auto it = lo; it != islands.end() && it->layer == m_layer; ++it) {
+            const bool picked = int(it - islands.begin()) == s->pickedIsland();
+            m_rings.push_back({it->center.x, it->center.y, std::sqrt(it->areaMm2 / M_PI), picked});
+        }
+    }
+    update();
+}
+
+QPointF LayerPreviewItem::itemPos(double x, double y) const
+{
+    if (m_plateWidthMm <= 0 || m_plateDepthMm <= 0) {
+        return {};
+    }
+    const QRectF r = imageRect();
+    const double fx = (x + m_plateWidthMm / 2) / m_plateWidthMm;
+    const double fy = (y + m_plateDepthMm / 2) / m_plateDepthMm;
+    return {r.left() + fx * r.width(), r.bottom() - fy * r.height()}; // +Y up
+}
+
+void LayerPreviewItem::centreOn(int island)
+{
+    auto* s = SliceController::instance();
+    if (!s || island < 0 || island >= int(s->islands().size())) {
+        return;
+    }
+    if (m_plateWidthMm <= 0) {
+        reload(); // first layer of a new result not shown yet
+    }
+    m_zoom = std::max(m_zoom, kIslandZoom);
+    const QPointF c(width() / 2, height() / 2);
+    const auto& i = s->islands()[std::size_t(island)];
+    m_pan += c - itemPos(i.center.x, i.center.y);
+    emit viewChanged();
+    updateRings();
+}
+
+void LayerPreviewItem::navigate(double dx, double dy, double factor)
+{
+    const double next = std::clamp(m_zoom * factor, 0.5, 400.0);
+    m_pan = m_pan * (next / m_zoom) + QPointF(dx, dy); // zoom around the centre, then pan
+    m_zoom = next;
+    emit viewChanged();
+    update();
+}
+
 void LayerPreviewItem::fit()
 {
     m_zoom = 1.0;
@@ -110,17 +170,36 @@ void LayerPreviewItem::fit()
 
 QSGNode* LayerPreviewItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
 {
-    auto* node = static_cast<QSGImageNode*>(old);
+    // Root: the layer image, then the island rings (others, then the picked one on top).
     if (m_image.isNull()) {
-        delete node;
+        delete old;
         return nullptr;
     }
-    if (!node) {
+    QSGNode* root = old;
+    QSGImageNode* node = nullptr;
+    if (!root) {
+        root = new QSGNode;
         node = window()->createImageNode();
         node->setOwnsTexture(true);
         // Image row 0 is the plate's minimum Y: show +Y up.
         node->setTextureCoordinatesTransform(QSGImageNode::MirrorVertically);
+        root->appendChildNode(node);
+        for (const QColor& color : {QColor(0xff, 0x55, 0x55, 0xc0), QColor(0xff, 0xd0, 0x40)}) {
+            auto* rings = new QSGGeometryNode;
+            auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 0);
+            geometry->setDrawingMode(QSGGeometry::DrawLines);
+            geometry->setLineWidth(2);
+            rings->setGeometry(geometry);
+            rings->setFlag(QSGNode::OwnsGeometry);
+            auto* material = new QSGFlatColorMaterial;
+            material->setColor(color);
+            rings->setMaterial(material);
+            rings->setFlag(QSGNode::OwnsMaterial);
+            root->appendChildNode(rings);
+        }
         m_imageDirty = true;
+    } else {
+        node = static_cast<QSGImageNode*>(root->firstChild());
     }
     if (m_imageDirty) {
         node->setTexture(window()->createTextureFromImage(m_image));
@@ -131,7 +210,34 @@ QSGNode* LayerPreviewItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     const bool zoomedIn = r.width() > m_image.width();
     node->setFiltering(zoomedIn ? QSGTexture::Nearest : QSGTexture::Linear);
     node->setMipmapFiltering(QSGTexture::None);
-    return node;
+
+    constexpr int kSegments = 32;
+    const double pxPerMm = m_plateWidthMm > 0 ? r.width() / m_plateWidthMm : 0.0;
+    auto* ringNode = static_cast<QSGGeometryNode*>(node->nextSibling());
+    for (const bool picked : {false, true}) {
+        int count = 0;
+        for (const Ring& ring : m_rings) {
+            count += ring.picked == picked ? 1 : 0;
+        }
+        QSGGeometry* g = ringNode->geometry();
+        g->allocate(count * kSegments * 2);
+        auto* v = g->vertexDataAsPoint2D();
+        for (const Ring& ring : m_rings) {
+            if (ring.picked != picked) {
+                continue;
+            }
+            const QPointF c = itemPos(ring.x, ring.y);
+            const double radius = std::max(kMinRingPx, ring.radiusMm * pxPerMm + 6.0) + (picked ? 3.0 : 0.0);
+            for (int k = 0; k < kSegments; ++k) {
+                const double a0 = 2 * M_PI * k / kSegments, a1 = 2 * M_PI * (k + 1) / kSegments;
+                (v++)->set(float(c.x() + radius * std::cos(a0)), float(c.y() + radius * std::sin(a0)));
+                (v++)->set(float(c.x() + radius * std::cos(a1)), float(c.y() + radius * std::sin(a1)));
+            }
+        }
+        ringNode->markDirty(QSGNode::DirtyGeometry);
+        ringNode = static_cast<QSGGeometryNode*>(ringNode->nextSibling());
+    }
+    return root;
 }
 
 void LayerPreviewItem::wheelEvent(QWheelEvent* e)

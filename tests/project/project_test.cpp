@@ -47,8 +47,8 @@ ProjectDoc sampleDoc()
     p.position = {-12.5, 7.25};
     p.elevation = 3;
     p.keepOnPlate = false;
-    doc.models.push_back({QStringLiteral("m1"), QStringLiteral("a.stl"), p, {}, {}});
-    doc.models.push_back({QStringLiteral("m2"), QStringLiteral("b.stl"), core::Placement{}, {}, {}});
+    doc.plates[0].models.push_back({QStringLiteral("m1"), QStringLiteral("a.stl"), p, {}, {}});
+    doc.plates[0].models.push_back({QStringLiteral("m2"), QStringLiteral("b.stl"), core::Placement{}, {}, {}});
     const core::PrinterProfile printer = core::photonMono4K();
     doc.printer = {QStringLiteral("builtin:mono4k"), QString::fromStdString(printer.name),
                    printerChecksum(printer), printerValues(printer)};
@@ -114,9 +114,9 @@ TEST(Project, JsonRoundTrip)
     EXPECT_FALSE(back.sources[0].embedded);
     EXPECT_TRUE(back.sources[1].embedded);
     EXPECT_EQ(back.sources[1].entry, QStringLiteral("models/bb22.stl"));
-    ASSERT_EQ(back.models.size(), 2u);
-    EXPECT_EQ(back.models[0].placement, doc.models[0].placement);
-    EXPECT_EQ(back.models[1].placement, doc.models[1].placement);
+    ASSERT_EQ(back.plates[0].models.size(), 2u);
+    EXPECT_EQ(back.plates[0].models[0].placement, doc.plates[0].models[0].placement);
+    EXPECT_EQ(back.plates[0].models[1].placement, doc.plates[0].models[1].placement);
     EXPECT_EQ(back.printer.checksum, doc.printer.checksum);
     EXPECT_EQ(back.resin.values, doc.resin.values);
     EXPECT_EQ(back.resinStoredChecksum, doc.resinStoredChecksum);
@@ -150,7 +150,7 @@ TEST(Project, OpensResinForgeProjects)
     ProjectDoc doc;
     QString error;
     ASSERT_TRUE(fromJson(QJsonDocument(o).toJson(), doc, &error)) << error.toStdString();
-    EXPECT_EQ(doc.models.size(), sampleDoc().models.size());
+    EXPECT_EQ(doc.plates[0].models.size(), sampleDoc().plates[0].models.size());
     // Saved again, it is a ResinTinker project.
     EXPECT_EQ(QJsonDocument::fromJson(toJson(doc)).object().value(QStringLiteral("format")).toString(),
               QStringLiteral("resintinker-project"));
@@ -163,7 +163,7 @@ TEST(Project, UnknownKeysAreIgnored)
     ProjectDoc doc;
     QString error;
     EXPECT_TRUE(fromJson(QJsonDocument(o).toJson(), doc, &error)) << error.toStdString();
-    EXPECT_EQ(doc.models.size(), 2u);
+    EXPECT_EQ(doc.plates[0].models.size(), 2u);
 }
 
 TEST(Project, ContainerStoresEmbeddedFilesOnce)
@@ -188,7 +188,7 @@ TEST(Project, ContainerStoresEmbeddedFilesOnce)
 
     Container c;
     ASSERT_TRUE(c.open(archive, &error)) << error.toStdString();
-    EXPECT_EQ(c.doc().models.size(), 2u);
+    EXPECT_EQ(c.doc().plates[0].models.size(), 2u);
     EXPECT_EQ(c.read(entry, &error), *bytes);
 }
 
@@ -328,20 +328,21 @@ TEST(Project, SupportsRoundTrip)
     m.source = QStringLiteral("m1");
     m.name = QStringLiteral("a.stl");
     m.supports = set;
-    doc.models.push_back(m);
-    doc.supportPlate.raftMerged = false;
-    doc.supportPlate.lift = 7.5;
-    doc.supportPlate.raft = false;
-    doc.supportPlate.raftChamfer = -0.75; // undercut
+    doc.plates[0].models.push_back(m);
+    doc.plates[0].supportPlate.raftMerged = false;
+    doc.plates[0].supportPlate.lift = 7.5;
+    doc.plates[0].supportPlate.raft = false;
+    doc.plates[0].supportPlate.raftChamfer = -0.75; // undercut
+    doc.plates[0].supportPlate.raftGap = 1.5;
     set->supports[1].params.braceMaxLinks = 5;
     set->supports[1].params.braceDiameter = 0.9;
 
     project::ProjectDoc back;
     QString error;
     ASSERT_TRUE(project::fromJson(project::toJson(doc), back, &error)) << error.toStdString();
-    ASSERT_TRUE(back.models[0].supports);
-    EXPECT_EQ(*back.models[0].supports, *set);
-    EXPECT_EQ(back.supportPlate, doc.supportPlate);
+    ASSERT_TRUE(back.plates[0].models[0].supports);
+    EXPECT_EQ(*back.plates[0].models[0].supports, *set);
+    EXPECT_EQ(back.plates[0].supportPlate, doc.plates[0].supportPlate);
 
     // Supports saved before bracing existed: no braces, the other values kept.
     {
@@ -351,7 +352,7 @@ TEST(Project, SupportsRoundTrip)
         }
         project::ProjectDoc oldBack;
         ASSERT_TRUE(project::fromJson(old, oldBack, &error)) << error.toStdString();
-        const auto& loaded = oldBack.models[0].supports->supports;
+        const auto& loaded = oldBack.plates[0].models[0].supports->supports;
         EXPECT_EQ(loaded[1].params.braceMaxLinks, 0.0);
         EXPECT_EQ(loaded[2].params.braceMaxLinks, 0.0);
         EXPECT_EQ(loaded[2].params.tipLength, set->supports[2].params.tipLength);
@@ -360,12 +361,12 @@ TEST(Project, SupportsRoundTrip)
     // Old projects without supports: defaults.
     project::ProjectDoc plain;
     plain.sources = doc.sources;
-    plain.models.push_back({QStringLiteral("m1"), QStringLiteral("a.stl"), {}, {}, {}});
+    plain.plates[0].models.push_back({QStringLiteral("m1"), QStringLiteral("a.stl"), {}, {}, {}});
     QByteArray json = project::toJson(plain);
     json.replace("\"supportPlate\"", "\"ignoredPlate\"");
     ASSERT_TRUE(project::fromJson(json, back, &error));
-    EXPECT_FALSE(back.models[0].supports);
-    EXPECT_EQ(back.supportPlate, core::SupportPlate{});
+    EXPECT_FALSE(back.plates[0].models[0].supports);
+    EXPECT_EQ(back.plates[0].supportPlate, core::SupportPlate{});
 }
 
 TEST(Project, HollowRoundTrip)
@@ -405,12 +406,12 @@ TEST(Project, HollowRoundTrip)
     m.source = QStringLiteral("m1");
     m.name = QStringLiteral("a.stl");
     m.hollow = state;
-    doc.models.push_back(m);
+    doc.plates[0].models.push_back(m);
     project::ProjectDoc back;
     QString error;
     ASSERT_TRUE(project::fromJson(project::toJson(doc), back, &error)) << error.toStdString();
-    ASSERT_TRUE(back.models[0].hollow);
-    EXPECT_EQ(*back.models[0].hollow, *state);
+    ASSERT_TRUE(back.plates[0].models[0].hollow);
+    EXPECT_EQ(*back.plates[0].models[0].hollow, *state);
 
     // Invalid values are rejected; projects without the key open solid.
     QByteArray json = project::toJson(doc);
@@ -427,25 +428,29 @@ TEST(Project, HollowRoundTrip)
     json.replace("\"through\": true", "\"through\": false");
     json.replace("\"offset\": -1.25", "\"offset\": 0");
     ASSERT_TRUE(project::fromJson(json, back, &error)) << error.toStdString();
-    EXPECT_FALSE(back.models[0].hollow->holes[2].through);
-    EXPECT_DOUBLE_EQ(back.models[0].hollow->holes[2].offset, 0.0);
+    EXPECT_FALSE(back.plates[0].models[0].hollow->holes[2].through);
+    EXPECT_DOUBLE_EQ(back.plates[0].models[0].hollow->holes[2].offset, 0.0);
     // Projects saved before the infill existed open with Infill off and the defaults.
     QJsonDocument jd = QJsonDocument::fromJson(project::toJson(doc));
     QJsonObject root = jd.object();
-    QJsonArray models = root.value(QStringLiteral("models")).toArray();
+    QJsonArray plates = root.value(QStringLiteral("plates")).toArray();
+    QJsonObject plate = plates[0].toObject();
+    QJsonArray models = plate.value(QStringLiteral("models")).toArray();
     QJsonObject mo = models[0].toObject();
     QJsonObject ho = mo.value(QStringLiteral("hollow")).toObject();
     ho.remove(QStringLiteral("infill"));
     mo.insert(QStringLiteral("hollow"), ho);
     models[0] = mo;
-    root.insert(QStringLiteral("models"), models);
+    plate.insert(QStringLiteral("models"), models);
+    plates[0] = plate;
+    root.insert(QStringLiteral("plates"), plates);
     ASSERT_TRUE(project::fromJson(QJsonDocument(root).toJson(), back, &error)) << error.toStdString();
-    ASSERT_TRUE(back.models[0].hollow);
-    EXPECT_EQ(back.models[0].hollow->infill, core::InfillSettings{});
-    EXPECT_EQ(back.models[0].hollow->holes.size(), 3u);
-    doc.models[0].hollow.reset();
+    ASSERT_TRUE(back.plates[0].models[0].hollow);
+    EXPECT_EQ(back.plates[0].models[0].hollow->infill, core::InfillSettings{});
+    EXPECT_EQ(back.plates[0].models[0].hollow->holes.size(), 3u);
+    doc.plates[0].models[0].hollow.reset();
     ASSERT_TRUE(project::fromJson(project::toJson(doc), back, &error));
-    EXPECT_FALSE(back.models[0].hollow);
+    EXPECT_FALSE(back.plates[0].models[0].hollow);
 }
 
 TEST(Project, SummaryAndThumbnailRoundTrip)
@@ -474,4 +479,88 @@ TEST(Project, SummaryAndThumbnailRoundTrip)
     root.remove(QStringLiteral("summary"));
     ASSERT_TRUE(fromJson(QJsonDocument(root).toJson(), back, &error));
     EXPECT_EQ(back.summary, ProjectSummary{});
+}
+
+// add-multiple-plates
+TEST(Project, PlatesRoundTrip)
+{
+    ProjectDoc doc = sampleDoc();
+    doc.plates[0].name = QStringLiteral("Big");
+    doc.plates[0].supportPlate.lift = 5;
+    PlateRecord second;
+    second.name = QStringLiteral("Small parts");
+    second.supportPlate.lift = 0;
+    core::PlateMotion m = core::motionOf(core::genericMono4KResin());
+    m.values[8] = 1.0;
+    second.motion = m;
+    second.models.push_back(doc.plates[0].models[1]);
+    doc.plates[0].models.pop_back();
+    doc.plates.push_back(second);
+    doc.activePlate = 1;
+    doc.summary.plates = 2;
+    ProjectDoc back;
+    QString error;
+    ASSERT_TRUE(fromJson(toJson(doc), back, &error)) << error.toStdString();
+    ASSERT_EQ(back.plates.size(), 2u);
+    EXPECT_EQ(back.activePlate, 1);
+    EXPECT_EQ(back.plates[0].name, QStringLiteral("Big"));
+    EXPECT_EQ(back.plates[1].name, QStringLiteral("Small parts"));
+    EXPECT_EQ(back.plates[0].supportPlate.lift, 5);
+    EXPECT_EQ(back.plates[1].supportPlate.lift, 0);
+    EXPECT_FALSE(back.plates[0].motion);
+    ASSERT_TRUE(back.plates[1].motion);
+    EXPECT_EQ(*back.plates[1].motion, m);
+    EXPECT_EQ(back.plates[0].models.size(), 1u);
+    EXPECT_EQ(back.plates[1].models.size(), 1u);
+    EXPECT_EQ(back.summary.plates, 2);
+}
+
+TEST(Project, HiddenModelRoundTrip)
+{
+    ProjectDoc doc = sampleDoc();
+    doc.plates[0].models[1].hidden = true;
+    const QByteArray json = toJson(doc);
+    ProjectDoc back;
+    QString error;
+    ASSERT_TRUE(fromJson(json, back, &error)) << error.toStdString();
+    EXPECT_FALSE(back.plates[0].models[0].hidden);
+    EXPECT_TRUE(back.plates[0].models[1].hidden);
+    // Only written when set.
+    const QJsonObject first = QJsonDocument::fromJson(json).object().value(QStringLiteral("plates")).toArray()[0].toObject()
+                                  .value(QStringLiteral("models")).toArray()[0].toObject();
+    EXPECT_FALSE(first.contains(QStringLiteral("hidden")));
+}
+
+TEST(Project, SunkModelKeepsNegativeElevation)
+{
+    ProjectDoc doc = sampleDoc();
+    doc.plates[0].models[0].placement.keepOnPlate = false;
+    doc.plates[0].models[0].placement.elevation = -2.5;
+    ProjectDoc back;
+    QString error;
+    ASSERT_TRUE(fromJson(toJson(doc), back, &error)) << error.toStdString();
+    EXPECT_FALSE(back.plates[0].models[0].placement.keepOnPlate);
+    EXPECT_EQ(back.plates[0].models[0].placement.elevation, -2.5);
+}
+
+TEST(Project, VersionOneIsOnePlate)
+{
+    // A version 1 project: models and supportPlate at the top level.
+    QJsonObject o = QJsonDocument::fromJson(toJson(sampleDoc())).object();
+    const QJsonObject plate = o.value(QStringLiteral("plates")).toArray().at(0).toObject();
+    o.remove(QStringLiteral("plates"));
+    o.remove(QStringLiteral("activePlate"));
+    QJsonObject sp = plate.value(QStringLiteral("supportPlate")).toObject();
+    sp.insert(QStringLiteral("lift"), 7.0);
+    o.insert(QStringLiteral("supportPlate"), sp);
+    o.insert(QStringLiteral("models"), plate.value(QStringLiteral("models")));
+    o.insert(QStringLiteral("version"), 1);
+    ProjectDoc doc;
+    QString error;
+    ASSERT_TRUE(fromJson(QJsonDocument(o).toJson(), doc, &error)) << error.toStdString();
+    ASSERT_EQ(doc.plates.size(), 1u);
+    EXPECT_EQ(doc.plates[0].name, QStringLiteral("Plate 1"));
+    EXPECT_EQ(doc.plates[0].models.size(), 2u);
+    EXPECT_EQ(doc.plates[0].supportPlate.lift, 7.0);
+    EXPECT_EQ(doc.activePlate, 0);
 }

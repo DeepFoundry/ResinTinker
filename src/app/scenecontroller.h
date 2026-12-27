@@ -38,7 +38,8 @@ public:
         LinkedRole,   // has a source file it can be linked to
         SupportCountRole,
         SupportsChangedRole, // tilted or scaled after the supports were placed
-        HollowedRole         // Hollow on
+        HollowedRole,        // Hollow on
+        HiddenRole           // hidden: not drawn, not sliced
     };
 
     explicit ModelListModel(SceneController* scene);
@@ -54,6 +55,33 @@ private:
     int m_rows = 0;
 };
 
+// Rows of the plate tree (Plates block): one per plate, with its models as a list for inactive plates
+// (the active plate's rows come from ModelListModel).
+class PlateListModel : public QAbstractListModel
+{
+    Q_OBJECT
+    QML_ANONYMOUS
+
+public:
+    enum Role {
+        NameRole = Qt::UserRole + 1,
+        ModelCountRole,
+        ActiveRole,
+        ModelsRole, // [{name, objectId, missing, outOfVolume, supportCount}] of the plate
+        PlateIdRole
+    };
+
+    explicit PlateListModel(SceneController* scene);
+    int rowCount(const QModelIndex& parent = {}) const override;
+    QVariant data(const QModelIndex& index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    void refresh();
+
+private:
+    SceneController* m_scene;
+    int m_rows = 0;
+};
+
 // A model of an opened project whose linked file was not found: kept (with its placement) until located,
 // removed or the project is closed; saved back unchanged.
 struct MissingModel
@@ -63,6 +91,8 @@ struct MissingModel
     resintinker::project::SourceRecord source;
     std::shared_ptr<const resintinker::core::SupportSet> supports;
     std::shared_ptr<const resintinker::core::HollowState> hollow;
+    resintinker::core::PlateId plate = 0; // the plate it belongs to
+    bool hidden = false;
 };
 
 // A loaded model file: the mesh (vertices centered once) and where it came from.
@@ -92,6 +122,10 @@ class SceneController : public QObject
     Q_PROPERTY(int selectionCount READ selectionCount NOTIFY selectionChanged)
     Q_PROPERTY(QString title READ title NOTIFY objectsChanged)
     Q_PROPERTY(ModelListModel* models READ models CONSTANT)
+    Q_PROPERTY(PlateListModel* plates READ plates CONSTANT)
+    Q_PROPERTY(int plateCount READ plateCount NOTIFY platesChanged)
+    Q_PROPERTY(int activePlate READ activePlate NOTIFY platesChanged)
+    Q_PROPERTY(QString activePlateName READ activePlateName NOTIFY platesChanged)
     Q_PROPERTY(bool inchHintVisible READ inchHintVisible NOTIFY inchHintChanged)
     Q_PROPERTY(QString inchHintText READ inchHintText NOTIFY inchHintChanged)
 
@@ -107,7 +141,15 @@ public:
     resintinker::core::Scene& scene() { return m_scene; }
     const resintinker::core::Scene& scene() const { return m_scene; }
 
-    int count() const { return static_cast<int>(m_scene.objects().size() + m_missing.size()); }
+    // Models on the active plate, missing ones included.
+    int count() const { return static_cast<int>(m_scene.objects().size() + activeMissing().size()); }
+    PlateListModel* plates() { return &m_plates; }
+    int plateCount() const { return static_cast<int>(m_scene.plates().size()); }
+    int activePlate() const { return m_scene.activePlateIndex(); }
+    QString activePlateName() const;
+    // Indices into missing() of the active plate's missing models, in order.
+    std::vector<std::size_t> activeMissing() const;
+    std::vector<std::size_t> missingOf(resintinker::core::PlateId plate) const;
     int loadingCount() const { return m_loadingCount; }
     bool canUndo() const { return m_scene.canUndo(); }
     bool canRedo() const { return m_scene.canRedo(); }
@@ -125,6 +167,8 @@ public:
     // Union of the world bounds of the given objects (all objects when `ids` is empty).
     resintinker::core::Boundsd boundsOf(const std::vector<resintinker::core::ObjectId>& ids);
     // Placement change from the Transform panel (one history step, merged by key).
+    // Several placements as one undo step (Lay flat).
+    void setPlacements(const std::vector<std::pair<resintinker::core::ObjectId, resintinker::core::Placement>>& placements);
     void setPlacement(resintinker::core::ObjectId id, const resintinker::core::Placement& placement,
                       const std::string& mergeKey, bool gesture = false);
     void endGesture(resintinker::core::ObjectId id, const std::string& key);
@@ -147,21 +191,50 @@ public:
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void acceptInchHint();
+    // Plates (add-multiple-plates); indices are rows of `plates`.
+    Q_INVOKABLE void setActivePlate(int index);
+    Q_INVOKABLE void addPlate();
+    Q_INVOKABLE void removePlate(int index);
+    Q_INVOKABLE void renamePlate(int index, const QString& name);
+    // A model row of the active plate (missing rows included) or, with objectId, a model on any plate.
+    Q_INVOKABLE void renameModel(int row, const QString& name);
+    Q_INVOKABLE void renameObject(qulonglong objectId, const QString& name);
+    // Hides or shows a model of any plate (one undo step); hidden models are not drawn, sliced or checked.
+    Q_INVOKABLE void setObjectHidden(qulonglong objectId, bool hidden);
+    // Moves the selected models (the row's model when it is not selected; row −1: the selection) to the plate
+    // at `index` (−1: a new plate). The active plate stays active.
+    Q_INVOKABLE void moveToPlate(int row, int index);
+    // Moves one model of any plate (a drag in the Plates list) to the plate at index (−1: a new plate).
+    Q_INVOKABLE void moveObjectToPlate(qulonglong objectId, int index);
+    // Makes the object's plate active and selects it (a click on a model of an inactive plate).
+    Q_INVOKABLE void showObject(qulonglong objectId);
     // Rows of the model list.
     bool isMissingRow(int row) const;
+    Q_INVOKABLE bool isRowSelected(int row) const
+    {
+        const auto* o = objectAtRow(row);
+        return o && m_scene.isSelected(o->id);
+    }
     const resintinker::core::SceneObject* objectAtRow(int row) const;
 
     // Project support.
     const std::vector<MissingModel>& missing() const { return m_missing; }
-    // Replaces everything (project opened / new project).
+    // Replaces everything (project opened / new project). `missing[i].plate` is an index into `plates` here.
     void replaceAll(std::vector<resintinker::core::SceneObject> objects, std::vector<MissingModel> missing,
                     std::set<const resintinker::core::ModelSource*> changed,
                     resintinker::core::SupportPlate plate = {});
+    void replaceAll(std::vector<resintinker::core::Plate> plates, std::size_t active,
+                    std::vector<MissingModel> missing, std::set<const resintinker::core::ModelSource*> changed);
+    // The active plate's settings changed through scene() (raft/lift, motion).
+    void plateSettingsEdited() { sceneChanged(false); }
     bool isChanged(const resintinker::core::ModelSource* source) const { return m_changed.contains(source); }
     // Turns a missing row into a model loaded from `model` (keeps its placement).
     void resolveMissing(int row, LoadedModel model);
     void replaceSource(const resintinker::core::ModelSource* from,
                        std::shared_ptr<const resintinker::core::ModelSource> to);
+    void replaceSources(const std::vector<std::pair<const resintinker::core::ModelSource*,
+                                                    std::shared_ptr<const resintinker::core::ModelSource>>>&
+                            replacements);
     // Supports changed the scene through scene() (SupportController): refresh the list and notify.
     void supportsEdited() { sceneChanged(false); }
 signals:
@@ -176,6 +249,10 @@ signals:
     void selectionChanged();
     void loadingCountChanged();
     void inchHintChanged();
+    // Plates were added, removed, renamed or switched (also emitted with objectsChanged).
+    void platesChanged();
+    // The active plate changed (after platesChanged/objectsChanged).
+    void activePlateChanged();
     void loadFailed(const QString& message);
     // A model was added on an empty plate (the camera should frame it).
     void firstModelAdded();
@@ -194,6 +271,8 @@ private:
     std::vector<MissingModel> m_missing;
     std::set<const resintinker::core::ModelSource*> m_changed;
     ModelListModel m_list;
+    PlateListModel m_plates;
+    resintinker::core::PlateId m_lastActive = 0;
     int m_loadingCount = 0;
     QElapsedTimer m_clock;
     int m_anchorRow = -1;

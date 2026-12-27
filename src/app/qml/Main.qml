@@ -16,6 +16,7 @@ ApplicationWindow {
     // Set by main(): version, qtVersion, source, notices (Help → About).
     property var appInfo: ({})
     property string mode: "transform"
+    onModeChanged: if (mode !== "transform") Transform.setPlaceOnFace(false)
     Binding { target: Supports; property: "active"; value: window.mode === "supports" && !window.homeVisible }
     Binding { target: Hollow; property: "active"; value: window.mode === "hollow" && !window.homeVisible }
     // Choosing a mode (button or shortcut) leaves the Home screen.
@@ -139,10 +140,18 @@ ApplicationWindow {
         onActivated: Transform.toggleGizmo(3)
     }
     Shortcut {
-        // Only while a gizmo is active; otherwise Esc clears the selection.
+        sequence: "L"
+        enabled: window.mode === "transform"
+        onActivated: Transform.togglePlaceOnFace()
+    }
+    Shortcut {
+        // Only while a gizmo or Place on face is active; otherwise Esc clears the selection.
         sequence: "Esc"
-        enabled: window.mode === "transform" && Transform.gizmoMode !== 0
-        onActivated: Transform.gizmoMode = 0
+        enabled: window.mode === "transform" && (Transform.gizmoMode !== 0 || Transform.placeOnFace)
+        onActivated: {
+            Transform.gizmoMode = 0
+            Transform.setPlaceOnFace(false)
+        }
     }
 
     Action {
@@ -570,8 +579,22 @@ ApplicationWindow {
                 id: viewport
                 objectName: "viewport"
                 gizmoEnabled: window.mode === "transform"
+                layerPreview: layerPreview // the SpaceMouse pans and zooms it while it is shown
                 anchors.fill: parent
                 focus: true
+                // Right click on a model: its context menu (add-multiple-plates: Move to plate).
+                onContextMenuRequested: (objectId, pos) => {
+                    viewportMenu.x = pos.x
+                    viewportMenu.y = pos.y
+                    viewportMenu.open()
+                }
+                Menu {
+                    id: viewportMenu
+                    objectName: "viewportMenu"
+                    MoveToPlateMenu { objectName: "viewportMoveMenu" }
+                    MenuItem { action: duplicateAction }
+                    MenuItem { action: deleteAction }
+                }
                 Keys.onEscapePressed: Scene.clearSelection()
             }
             Connections {
@@ -707,6 +730,8 @@ ApplicationWindow {
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_PageUp) { Slicing.currentLayer = Slicing.currentLayer + 10; event.accepted = true }
                         else if (event.key === Qt.Key_PageDown) { Slicing.currentLayer = Slicing.currentLayer - 10; event.accepted = true }
+                        else if (event.key === Qt.Key_BracketRight && !(event.modifiers & Qt.ControlModifier)) { Slicing.stepIsland(1); event.accepted = true }
+                        else if (event.key === Qt.Key_BracketLeft && !(event.modifiers & Qt.ControlModifier)) { Slicing.stepIsland(-1); event.accepted = true }
                     }
                 }
                 HoverHandler {
@@ -777,6 +802,7 @@ ApplicationWindow {
                 visible: window.mode === "slice" && Slicing.previewActive && Slicing.layerCount > 0
                 singleCount: Slicing.layerCount
                 singleValue: Slicing.currentLayer
+                singleTicks: Slicing.islandLayers
                 singleLabel: {
                     Slicing.stats
                     Preferences.lengthUnit // the label is in the display unit

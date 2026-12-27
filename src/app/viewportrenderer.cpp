@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <rhi/qshader.h>
 #include <vector>
@@ -25,6 +26,16 @@ QShader loadShader(const QString& name)
         qFatal("Cannot load shader %s", qPrintable(name));
     }
     return QShader::fromSerialized(f.readAll());
+}
+
+// Models: positions (binding 0) and packed face normals (binding 1, core::packedVertexNormals, decoded in mesh.vert).
+QRhiVertexInputLayout meshInputLayout()
+{
+    QRhiVertexInputLayout layout;
+    layout.setBindings({{3 * sizeof(float)}, {sizeof(std::uint32_t)}});
+    layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0},
+                          {1, 1, QRhiVertexInputAttribute::UNormByte4, 0}});
+    return layout;
 }
 
 QMatrix4x4 toQt(core::Vec3 eye, core::Vec3 target, core::Vec3 up)
@@ -57,10 +68,16 @@ constexpr float kSupportActiveColor[4] = {1.00f, 0.82f, 0.38f, 1.0f};
 constexpr float kSupportSteepColor[4] = {0.85f, 0.30f, 0.80f, 1.0f};
 constexpr float kSupportInvalidColor[4] = {0.90f, 0.25f, 0.22f, 1.0f};
 constexpr float kSupportGhostColor[4] = {0.40f, 0.85f, 0.95f, 1.0f};
+constexpr float kPlaceFaceColor[4] = {0.30f, 0.80f, 0.45f, 1.0f};
+constexpr float kPlaceFaceHoverColor[4] = {1.00f, 0.72f, 0.20f, 1.0f};
+constexpr float kPlaceFaceAlpha = 0.55f;
 
 // Uniform block layouts (std140): mesh = mvp + modelView + color + info; flat = mvp.
 constexpr std::size_t kMaxIslandMarkers = 500;
-constexpr quint32 kMeshUboSize = 64 + 64 + 16 + 16 + 16 + 16 + 16; // ... overhang, clip, zRow
+// Faces at the overhang angle itself (a 45° chamfer at 45°) are not tinted: without the margin, float noise in the
+// mesh tints some of the triangles of one face and not others.
+constexpr double kOverhangMarginDeg = 0.1;
+constexpr quint32 kMeshUboSize = 64 + 64 + 16 + 16 + 16 + 16 + 16 + 64; // ... overhang, clip, zRow, normalMatrix
 constexpr quint32 kFlatUboSize = 64 + 16; // mvp + params (x: alpha)
 
 std::vector<ColorVertex> buildPlateVertices(const core::BuildVolume& volume, int& fillCount, int& lineCount)
@@ -177,10 +194,12 @@ void ViewportRenderer::ensureSlots(int count)
 
 void ViewportRenderer::syncMeshes()
 {
-    // Drop buffers of meshes no model uses any more; add entries (uploaded in render()) for new ones.
+    // Drop buffers of meshes no model on any plate uses any more; add entries (uploaded in render()) for new ones.
     std::erase_if(m_gpuMeshes, [this](const auto& entry) {
         return std::none_of(m_items.begin(), m_items.end(),
-                            [&](const RenderItem& it) { return it.mesh.get() == entry.first; });
+                            [&](const RenderItem& it) { return it.mesh.get() == entry.first; }) &&
+               std::none_of(m_keptMeshes.begin(), m_keptMeshes.end(),
+                            [&](const auto& m) { return m.get() == entry.first; });
     });
     for (const RenderItem& it : m_items) {
         if (it.mesh && !m_gpuMeshes.contains(it.mesh.get())) {
@@ -275,9 +294,7 @@ void ViewportRenderer::createMainPipelines()
     m_fillBlendPipeline = makeFlat(QRhiGraphicsPipeline::Triangles, true, true);
     m_lineBlendPipeline = makeFlat(QRhiGraphicsPipeline::Lines, true, true);
 
-    QRhiVertexInputLayout meshLayout;
-    meshLayout.setBindings({{3 * sizeof(float)}});
-    meshLayout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0}});
+    const QRhiVertexInputLayout meshLayout = meshInputLayout();
     m_meshPipeline.reset(m_rhi->newGraphicsPipeline());
     m_meshPipeline->setDepthTest(true);
     m_meshPipeline->setDepthWrite(true);
@@ -339,9 +356,7 @@ void ViewportRenderer::createPickResources()
     m_slotCapacity = 0; // force (re)creation of both slot buffers, now that the pick SRB exists
     ensureSlots(std::max(capacity, 8));
 
-    QRhiVertexInputLayout layout;
-    layout.setBindings({{3 * sizeof(float)}});
-    layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0}});
+    const QRhiVertexInputLayout layout = meshInputLayout();
     m_pickPipeline.reset(m_rhi->newGraphicsPipeline());
     m_pickPipeline->setDepthTest(true);
     m_pickPipeline->setDepthWrite(true);
@@ -389,6 +404,7 @@ void ViewportRenderer::synchronize(QQuickRhiItem* rhiItem)
     }
     if (item->m_itemsGeneration != m_itemsGeneration) {
         m_items = item->m_items; // GUI thread is blocked during synchronize
+        m_keptMeshes = item->m_keptMeshes;
         m_itemsGeneration = item->m_itemsGeneration;
         syncMeshes();
         item->m_itemsTakenGeneration = m_itemsGeneration;
@@ -561,13 +577,19 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
         g.uploaded = true;
         const auto& pos = g.mesh->positions();
         const auto bytes = static_cast<quint32>(pos.size() * sizeof(float));
+        const std::vector<std::uint32_t> normals = resintinker::core::packedVertexNormals(*g.mesh);
+        const auto normalBytes = static_cast<quint32>(normals.size() * sizeof(std::uint32_t));
         g.vbuf.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, bytes));
-        if (g.vbuf->create()) {
+        g.nbuf.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, normalBytes));
+        if (g.vbuf->create() && g.nbuf->create()) {
             rub->uploadStaticBuffer(g.vbuf.get(), pos.data());
+            // uploadStaticBuffer copies the data, so the temporary vector may go.
+            rub->uploadStaticBuffer(g.nbuf.get(), normals.data());
             g.vertexCount = static_cast<quint32>(pos.size() / 3);
         } else {
-            qWarning("Cannot allocate a %u byte vertex buffer for a model", bytes);
+            qWarning("Cannot allocate %u + %u byte vertex buffers for a model", bytes, normalBytes);
             g.vbuf.reset();
+            g.nbuf.reset();
         }
     }
     ensureSlots(static_cast<int>(m_items.size()));
@@ -589,11 +611,13 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
     const QMatrix4x4 viewInv = m_view.inverted();
     const QVector3D upView = m_view.mapVector(QVector3D(0, 0, 1)).normalized();
     const float overhang[4] = {upView.x(), upView.y(), upView.z(),
-                               static_cast<float>(std::cos(m_viewSettings.overhangAngle * M_PI / 180.0))};
+                               static_cast<float>(std::cos((m_viewSettings.overhangAngle - kOverhangMarginDeg) * M_PI / 180.0))};
     const QVector3D eye = viewInv.map(QVector3D(0, 0, 0));
     for (std::size_t i = 0; i < m_items.size(); ++i) {
         const RenderItem& it = m_items[i];
-        alphas[i] = it.overlay ? 1.0f : m_viewSettings.alpha(it.category);
+        alphas[i] = it.style == RenderItem::PlaceFace || it.style == RenderItem::PlaceFaceHover ? kPlaceFaceAlpha
+                    : it.overlay                                                                ? 1.0f
+                                                                                    : m_viewSettings.alpha(it.category);
         if (alphas[i] >= 1.0f) {
             opaque.push_back(i);
         } else if (alphas[i] > 0.0f) {
@@ -610,11 +634,18 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
     }
     // Layer range clip: models, supports and holes (not the raft); cut models show their inside as the cap.
     std::array<float, 4> clipBuf{};
+    // A sunk model is also cut at the plate (the part below is not printed).
     auto clipOf = [&](const RenderItem& it) -> const float* {
         const bool clipped = m_clip && it.category != core::ViewCategory::Raft &&
                              it.category != core::ViewCategory::Plate;
-        clipBuf = {clipped ? m_clip->first : 0.0f, clipped ? m_clip->second : 0.0f, clipped ? 1.0f : 0.0f,
-                   clipped && it.style == RenderItem::Model ? 1.0f : 0.0f};
+        const bool sunk = it.sunk && it.style == RenderItem::Model;
+        float low = clipped ? m_clip->first : -1e30f;
+        const float high = clipped ? m_clip->second : 1e30f;
+        if (sunk) {
+            low = std::max(low, 0.0f);
+        }
+        clipBuf = {low, high, clipped || sunk ? 1.0f : 0.0f,
+                   (clipped || sunk) && it.style == RenderItem::Model ? 1.0f : 0.0f};
         return clipBuf.data();
     };
     std::vector<std::size_t> pickable = opaque;
@@ -646,6 +677,12 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
         case RenderItem::SupportGhost:
             color = kSupportGhostColor;
             break;
+        case RenderItem::PlaceFace:
+            color = kPlaceFaceColor;
+            break;
+        case RenderItem::PlaceFaceHover:
+            color = kPlaceFaceHoverColor;
+            break;
         case RenderItem::Model:
             break;
         }
@@ -660,18 +697,20 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
         rub->updateDynamicBuffer(m_meshUbuf.get(), offset + 176, 16, clipOf(it));
         const float zRow[4] = {it.model(2, 0), it.model(2, 1), it.model(2, 2), it.model(2, 3)};
         rub->updateDynamicBuffer(m_meshUbuf.get(), offset + 192, 16, zRow);
+        const QMatrix4x4 normalMatrix(modelView.normalMatrix());
+        rub->updateDynamicBuffer(m_meshUbuf.get(), offset + 208, 64, normalMatrix.constData());
     }
     auto drawModels = [&](QRhiCommandBuffer* cmd, QRhiShaderResourceBindings* srb,
                           const std::vector<std::size_t>& order) {
         for (const std::size_t i : order) {
             const auto g = m_gpuMeshes.find(m_items[i].mesh.get());
-            if (g == m_gpuMeshes.end() || !g->second.vbuf) {
+            if (g == m_gpuMeshes.end() || !g->second.vbuf || !g->second.nbuf) {
                 continue;
             }
             const QRhiCommandBuffer::DynamicOffset dyn(0, static_cast<quint32>(i) * m_slotStride);
             cmd->setShaderResources(srb, 1, &dyn);
-            const QRhiCommandBuffer::VertexInput in(g->second.vbuf.get(), 0);
-            cmd->setVertexInput(0, 1, &in);
+            const QRhiCommandBuffer::VertexInput in[] = {{g->second.vbuf.get(), 0}, {g->second.nbuf.get(), 0}};
+            cmd->setVertexInput(0, 2, in);
             cmd->draw(g->second.vertexCount);
         }
     };

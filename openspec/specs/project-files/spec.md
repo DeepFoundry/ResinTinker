@@ -4,6 +4,7 @@
 Saving and opening ResinTinker projects (.rtproj): linked or embedded models, profile snapshots with checksum warnings, modified state, recent projects and crash recovery.
 
 ## Requirements
+
 ### Requirement: Project file format
 The system SHALL save projects as `.rtproj` files: a ZIP container holding `project.json` and, for embedded models, the model files under `models/`. `project.json` SHALL carry a format version and SHALL describe every model on the plate (name, source, base matrix, rotation, scale, position, unit), the selected printer and resin (see "Profile snapshots"), and the camera view. It SHALL also carry a `summary` (number of models, printer and resin names, and the print time and layer count when the slice was current at save time) and the file SHALL hold a `thumbnail.png` preview of the models as placed; both are optional when reading. Slice results SHALL NOT be stored. A project written by a newer format version SHALL be refused with a message naming the version; unknown keys from the same major version SHALL be ignored.
 `project.json` SHALL name its format `resintinker-project`. Projects saved by ResinForge (`.rfproj` files, format
@@ -27,7 +28,7 @@ and *Save As* SHALL suggest the `.rtproj` extension.
 - **THEN** the file holds `thumbnail.png` and `project.json` has a summary with 2 models, the printer, the resin, the print time and the layer count; a project without them still opens
 
 ### Requirement: Linked and embedded models
-Each model in a project SHALL be either linked or embedded. A linked model SHALL be stored as a path relative to the project file, its absolute path, the SHA-256 of the file and its size. An embedded model SHALL be stored inside the container byte for byte as the original file; models sharing a mesh (duplicates) SHALL be stored once. Models opened from files SHALL be linked by default. The user SHALL be able to switch a model between "Embed in project" and "Link to file", and "Save As Bundle…" SHALL save a copy with every model embedded so the file is self-contained.
+Each model in a project SHALL be either linked or embedded. A linked model SHALL be stored as a path relative to the project file, its absolute path, the SHA-256 of the file and its size. An embedded model SHALL be stored inside the container byte for byte as the original file; models sharing a mesh (duplicates) SHALL be stored once. Models opened from files SHALL be linked by default. The user SHALL be able to switch a model between "Embed in project" and "Link to file", and "Save As Bundle…" SHALL save the project with every model embedded so the file is self-contained; like Save As, the bundle SHALL then be the project's file, its models SHALL be embedded in the open project (one undoable step) and the project SHALL not be marked as modified.
 
 #### Scenario: Several projects from one model
 - **WHEN** the user saves two projects that use the same STL file
@@ -36,6 +37,10 @@ Each model in a project SHALL be either linked or embedded. A linked model SHALL
 #### Scenario: Bundle
 - **WHEN** the user saves with "Save As Bundle…" and opens the result on a computer without the original STL files
 - **THEN** all models load from the project file
+
+#### Scenario: Keep working in the bundle
+- **WHEN** the user saves a new project with linked models with "Save As Bundle…", moves a model and presses Ctrl+S
+- **THEN** the bundle is saved again without asking for a file, its models stay embedded, and closing the window does not ask to save
 
 #### Scenario: Duplicates stored once
 - **WHEN** a project with five copies of one embedded model is saved
@@ -107,7 +112,7 @@ Saving, opening, bundling and recovery copies SHALL never block the UI thread: t
 ### Requirement: Supports in projects
 Project files SHALL store the supports of every model (kind, tip points and normals in model coordinates, trunk top
 positions in model coordinates, branches with their tips and node heights, the profile values they were created
-with, including bracing), the plate-wide raft and lift settings (including a negative chamfer), and the "changed
+with, including bracing), the plate-wide raft and lift settings (including a negative chamfer and the raft gap), and the "changed
 after supports were placed" mark. Reopening a project SHALL restore them exactly. Supports saved before bracing
 existed SHALL open without braces.
 
@@ -130,3 +135,23 @@ and the default values.
 #### Scenario: Hollowing round trip
 - **WHEN** a project with a hollowed model, three holes, a channel and infill with a 10 mm cell is saved and reopened
 - **THEN** the same settings, holes, channel and infill are shown and slicing gives the same layers
+
+### Requirement: Plates in projects
+`project.json` SHALL use format version 2 and store the plates in order, each with its name, its models and its raft
+and lift settings, and the index of the active plate. Opening a project SHALL restore the plates and make the saved
+active plate active. Version 1 projects SHALL open as one plate "Plate 1" with their models and raft and lift. The
+summary SHALL also give the number of plates; the thumbnail SHALL show the active plate. Switching the active plate
+alone SHALL NOT mark the project modified.
+
+#### Scenario: Round trip with plates
+- **WHEN** the user saves a project with "Plate 1" (two models, lift 5 mm) and "Brackets" (one model, lift 0), with
+  Brackets active, and reopens it
+- **THEN** both plates come back with their names, models, placements and lifts, and Brackets is active
+
+#### Scenario: Version 1 project
+- **WHEN** the user opens a project saved by 0.1.0-alpha.6
+- **THEN** it shows one plate "Plate 1" with the saved models and raft and lift settings
+
+#### Scenario: Switching is not a change
+- **WHEN** the user opens a project with two plates and clicks the other plate's row
+- **THEN** the project is not marked modified

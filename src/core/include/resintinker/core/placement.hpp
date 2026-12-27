@@ -45,7 +45,7 @@ struct Placement
     Vec3d rotationDeg{};        // delta: extrinsic X, then Y, then Z (plate axes)
     Vec3d scale{1.0, 1.0, 1.0}; // delta: along plate axes
     Vec2d position{};           // footprint center relative to the plate center, mm
-    double elevation = 0.0;     // lowest point above the plate, mm (ignored while keepOnPlate)
+    double elevation = 0.0;     // lowest point above the plate, mm (ignored while keepOnPlate); negative: sunk
     bool keepOnPlate = true;
 
     static constexpr double kMinScale = 0.01;
@@ -63,7 +63,10 @@ struct Placement
     void rotateAboutPlateAxis(int axis, double degrees);
     // Rotation about any world axis (e.g. the view direction), composed like rotateAboutPlateAxis.
     void rotateAboutWorldAxis(Vec3d axis, double degrees);
-    // Clamps scale and elevation to their valid ranges.
+    // Turns the model so that the mesh-space face normal `meshNormal` points straight down (-Z), composed like
+    // rotateAboutWorldAxis (base and scale unchanged).
+    void putDown(Vec3d meshNormal);
+    // Clamps scale to its valid range and makes non-finite values valid (a negative elevation stays).
     void clamp();
 
     bool operator==(const Placement&) const = default;
@@ -83,6 +86,10 @@ struct Boundsd
 Mat3d rotationFromEuler(Vec3d degrees);
 // Inverse of rotationFromEuler: angles in (-180, 180], Y in [-90, 90]; X = 0 at gimbal lock.
 Vec3d eulerFromRotation(const Mat3d& r);
+// The same rotation as angles closest to `near` (the angles before a step), so quick rotations and drags read
+// naturally: Y may then be outside [-90, 90] (Y -90 twice shows Y 180, not X 180 Y 0 Z 180); X is kept at
+// gimbal lock.
+Vec3d eulerFromRotation(const Mat3d& r, Vec3d near);
 // Normalizes an angle to (-180, 180] and snaps values within 1e-9 of a whole number.
 double normalizeDegrees(double deg);
 
@@ -122,7 +129,8 @@ enum VolumeViolation : unsigned {
     kAboveTop = 1u << 5,
 };
 
-// Bitmask of VolumeViolation flags (tolerance 1 µm).
+// Bitmask of VolumeViolation flags (tolerance 1 µm). A model partly below the plate (sunk) is not below it;
+// kBelowPlate means it is entirely below.
 unsigned volumeViolations(const Boundsd& world, const BuildVolume& volume);
 
 } // namespace resintinker::core

@@ -4,6 +4,7 @@
 Lets users navigate the 3D scene with a 3Dconnexion SpaceMouse, which is the most comfortable way to inspect models while working with the regular mouse.
 
 ## Requirements
+
 ### Requirement: SpaceMouse navigation
 When a SpaceMouse is available, the system SHALL map its axes to camera motion: sliding the cap pans, pushing/pulling it zooms, tilting it forward/backward and twisting it rotates the view around the model, with motion speed proportional to deflection. The mapping SHALL be configurable in the Preferences window:
 - navigation mode: "object" (the scene follows the cap; default) or "camera" (the cap moves the camera, so every axis acts in the opposite direction);
@@ -84,3 +85,44 @@ The SpaceMouse section of the Preferences window SHALL show the current raw defl
 #### Scenario: Dead zone shown
 - **WHEN** the user changes the dead zone
 - **THEN** the marked band on every axis changes width accordingly
+
+### Requirement: SpaceMouse in the layer preview
+While the Layers preview is shown, the SpaceMouse SHALL navigate the 2D layer view instead of the 3D camera: sliding
+the cap pans the layer and pushing/pulling it zooms around the view's centre, smoothly and with speed proportional to
+deflection, using the Preferences mapping (navigation mode, per-axis inversion, sensitivity, translation speed, dead
+zone). Tilt and twist SHALL do nothing. The first two device buttons SHALL fit the layer to the view. The 3D camera
+SHALL NOT move while the preview is shown. With the SpaceMouse switched off in the Camera block the preview SHALL
+ignore the device as the 3D view does.
+
+#### Scenario: Pan and zoom a layer
+- **WHEN** the preview is shown and the user slides the cap to the right, then pushes it down
+- **THEN** the layer moves sideways while the cap is deflected, then zooms, without rotating
+
+#### Scenario: Rotation ignored
+- **WHEN** the preview is shown and the user only twists or tilts the cap
+- **THEN** the layer view does not change
+
+#### Scenario: 3D view unchanged
+- **WHEN** the user navigates the preview with the SpaceMouse and switches back to the 3D view
+- **THEN** the 3D camera is where it was before
+
+#### Scenario: Fit button
+- **WHEN** the preview is zoomed in and the user presses the first SpaceMouse button
+- **THEN** the layer fits the view
+
+#### Scenario: Switched off
+- **WHEN** the SpaceMouse is switched off in the Camera block and the user moves the cap over the preview
+- **THEN** the layer view does not change
+
+### Requirement: Stale motion guard
+The 3D view SHALL stop SpaceMouse motion when no motion event has arrived for 2 s while the last state still moves
+the camera (a lost release event), and log it. Fit and Reset view SHALL also stop any SpaceMouse motion in progress.
+Simulated states (self-tests) are not stopped by the guard.
+
+#### Scenario: Lost release event
+- **WHEN** the last SpaceMouse event pushes forward and no further event arrives
+- **THEN** the camera stops moving after 2 s at most
+
+#### Scenario: Reset view stops it
+- **WHEN** the camera keeps moving from a SpaceMouse state and the user clicks Reset view
+- **THEN** the view is reset and stays put until the next SpaceMouse event

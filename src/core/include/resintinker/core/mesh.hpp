@@ -3,6 +3,7 @@
 #include "resintinker/core/math.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace resintinker::core {
@@ -43,5 +44,13 @@ private:
     std::vector<float> m_positions;
     Aabb m_bounds;
 };
+
+// Face normals for the GPU, one per vertex (the same for the three vertices of a triangle): octahedral encoding,
+// 16 bits per axis (bits 0-15 and 16-31, each in [1, 65535]; about 0.005° precision); 0 for a degenerate triangle.
+// Computed in double precision, so long thin triangles get exact normals (screen-space derivatives are noisy on
+// them). Decoded in mesh.vert.
+std::uint32_t packNormal(double x, double y, double z);
+Vec3 unpackNormal(std::uint32_t packed); // zero vector for 0
+std::vector<std::uint32_t> packedVertexNormals(const Mesh& mesh);
 
 } // namespace resintinker::core

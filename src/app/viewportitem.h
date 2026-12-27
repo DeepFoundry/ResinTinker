@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QMatrix4x4>
 #include <QPointF>
+#include <QPointer>
 #include <QQuickRhiItem>
 #include <QTimer>
 #include <QUrl>
@@ -45,14 +46,18 @@ struct RenderItem
         SupportActive,
         SupportSteep,
         SupportInvalid,
-        SupportGhost
+        SupportGhost,
+        PlaceFace,     // Place on face: a face the model can rest on (semi-transparent overlay)
+        PlaceFaceHover // the face under the cursor
     } style = Model;
     // View block category; overlays (the ghost tip) ignore the view settings.
     resintinker::core::ViewCategory category = resintinker::core::ViewCategory::Models;
     bool overlay = false;
+    // Model partly below the plate: drawn cut at z 0 with the cap.
+    bool sunk = false;
 };
 
-enum class PickPurpose { Zoom, Select, Pivot, Body };
+enum class PickPurpose { Zoom, Select, Pivot, Body, Context };
 
 // 3D viewport: owns the camera and the displayed model (GUI thread); rendering happens in
 // ViewportRenderer on the Qt Quick render thread. The item only requests frames when something
@@ -97,6 +102,8 @@ class ViewportItem : public QQuickRhiItem
     Q_PROPERTY(QPointF sectionPos READ sectionPos NOTIFY sectionChanged)
     // View cube: camera right, up and back vectors in world space [rx, ry, rz, ux, uy, uz, bx, by, bz].
     Q_PROPERTY(QVariantList viewBasis READ viewBasis NOTIFY viewBasisChanged)
+    // While this item (the Layers preview) is visible, the SpaceMouse pans and zooms it instead of the camera.
+    Q_PROPERTY(QQuickItem* layerPreview READ layerPreview WRITE setLayerPreview NOTIFY layerPreviewChanged)
 
 public:
     explicit ViewportItem(QQuickItem* parent = nullptr);
@@ -133,6 +140,11 @@ public:
     double gizmoMaxHitMs() const { return m_gizmoMaxHitMs; }
     bool gizmoDragging() const { return m_gizmoDrag.handle != resintinker::core::GizmoHandle::None; }
     bool pivotVisible() const { return m_pivotVisible; }
+    QQuickItem* layerPreview() const { return m_layerPreview; }
+    void setLayerPreview(QQuickItem* item);
+    // For tests: SpaceMouse input as if it came from the device (the window need not be active).
+    void simulateSpaceMouse(const resintinker::input::SpaceMouseState& state);
+    void simulateSpaceMouseButton(int index);
     QPointF pivotPos() const { return m_pivotPos; }
     // For tests.
     const resintinker::core::OrbitCamera& camera() const { return m_camera; }
@@ -177,12 +189,15 @@ signals:
     void statsChanged();
     void spaceMouseConnectedChanged();
     void spaceMouseAxesChanged();
+    void layerPreviewChanged();
     void loadFailed(const QString& message);
     void benchmarkFinished(const QString& report);
     // Emitted after a zoom-to-cursor pick was applied; source is "model", "plate" or "target".
     void pickApplied(const QString& source);
     // Emitted after a click-selection pick; id 0 means empty space.
     void selectPickApplied(quint64 objectId);
+    // A right click on a model (no drag, not followed by a double-click): show its context menu at `pos`.
+    void contextMenuRequested(quint64 objectId, QPointF pos);
     // Emitted after a double-click orbit-center pick; hit is false on empty space.
     void pivotPickApplied(bool hit);
     void pivotChanged();
@@ -221,6 +236,8 @@ private:
     void onSpaceMouseButton(int index, bool pressed);
     void advanceSpaceMouse();
     void stopSpaceMouse();
+    bool spaceMouseAccepted() const; // window active (or a test) and the Camera block's switch on
+    class LayerPreviewItem* previewTarget() const; // the Layers preview while it is shown
     // Shows the orbit center marker (if enabled) and restarts its hide timer; updates its position.
     void touchPivotMarker();
     void updatePivotPos();
@@ -239,6 +256,8 @@ private:
     // Scene (GUI thread; read by the renderer in synchronize()).
     resintinker::core::OrbitCamera m_camera;
     std::vector<RenderItem> m_items;
+    // Meshes of every plate's models: their GPU buffers stay while the plate is inactive (add-multiple-plates).
+    std::vector<std::shared_ptr<const resintinker::core::Mesh>> m_keptMeshes;
     quint64 m_itemsGeneration = 0;
     resintinker::core::Aabb m_worldBounds; // all models
     quint64 m_vertexUploads = 0;          // written by the renderer in synchronize()
@@ -271,7 +290,11 @@ private:
     resintinker::input::SpaceMouseState m_smState;
     bool m_smActive = false;
     QElapsedTimer m_smClock;
+    QElapsedTimer m_smEventClock; // since the last SpaceMouse motion event (stale state guard)
+    bool m_smStateSimulated = false; // the current state came from simulateSpaceMouse (no stale guard)
     std::array<float, 6> m_smRaw{};
+    bool m_smSimulated = false;
+    QPointer<QQuickItem> m_layerPreview;
 
     // Navigation settings (copied from Preferences on change).
     resintinker::core::SpaceMouseSettings m_spaceMouseSettings;
@@ -280,6 +303,8 @@ private:
     bool m_pivotVisible = false;
     QPointF m_pivotPos;
     QTimer m_pivotHideTimer;
+    QTimer m_contextTimer; // waits out a right double-click before the context menu
+    QPointF m_contextPos;
     std::optional<QPointF> m_pendingPivotPick; // double-click while another pick was in flight
     // Gizmo state (read by the renderer in synchronize()).
     bool m_gizmoEnabled = false;

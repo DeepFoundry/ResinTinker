@@ -69,11 +69,13 @@ private:
     {
         std::shared_ptr<const resintinker::core::Mesh> mesh;
         std::unique_ptr<QRhiBuffer> vbuf;
+        std::unique_ptr<QRhiBuffer> nbuf; // packed face normals, one per vertex (core::packedVertexNormals)
         quint32 vertexCount = 0;
         bool uploaded = false;
     };
     std::unordered_map<const resintinker::core::Mesh*, GpuMesh> m_gpuMeshes;
     std::vector<RenderItem> m_items;
+    std::vector<std::shared_ptr<const resintinker::core::Mesh>> m_keptMeshes;
     quint64 m_itemsGeneration = 0;
     std::unique_ptr<QRhiBuffer> m_meshUbuf; // one slot per model
     std::unique_ptr<QRhiShaderResourceBindings> m_meshSrb;

@@ -11,6 +11,7 @@ add_executable(resintinker_core_tests
     scene_test.cpp
     gizmo_test.cpp
     bvh_test.cpp
+    hull_test.cpp
     support_test.cpp
     contours_test.cpp
     islands_test.cpp

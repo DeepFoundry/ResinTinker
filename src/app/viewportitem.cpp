@@ -1,7 +1,10 @@
 #include "viewportitem.h"
+#include <QStyleHints>
+#include <QGuiApplication>
 
 #include "hollowcontroller.h"
 #include "islandcontroller.h"
+#include "layerpreviewitem.h"
 #include "preferences.h"
 #include "slicecontroller.h"
 #include "printercontroller.h"
@@ -84,6 +87,7 @@ ViewportItem::ViewportItem(QQuickItem* parent) : QQuickRhiItem(parent)
     setActiveFocusOnTab(true);
     m_frameClock.start();
     m_smClock.start();
+    m_smEventClock.start();
 
     m_spaceMouse = input::SpaceMouseSource::create(this);
     connect(m_spaceMouse.get(), &input::SpaceMouseSource::connectedChanged, this,
@@ -97,6 +101,13 @@ ViewportItem::ViewportItem(QQuickItem* parent) : QQuickRhiItem(parent)
         connect(t, &TransformController::gizmoModeChanged, this, &ViewportItem::updateGizmoState);
     }
 
+    m_contextTimer.setSingleShot(true);
+    m_contextTimer.setInterval(QGuiApplication::styleHints()->mouseDoubleClickInterval());
+    connect(&m_contextTimer, &QTimer::timeout, this, [this] {
+        if (!m_pickInFlight) {
+            requestPick(m_contextPos, PickPurpose::Context, Qt::NoModifier);
+        }
+    });
     m_pivotHideTimer.setSingleShot(true);
     m_pivotHideTimer.setInterval(1000);
     connect(&m_pivotHideTimer, &QTimer::timeout, this, [this] {
@@ -125,6 +136,9 @@ ViewportItem::ViewportItem(QQuickItem* parent) : QQuickRhiItem(parent)
         m_viewSettings = prefs->view();
         connect(prefs, &Preferences::viewChanged, this, [this, prefs] {
             m_viewSettings = prefs->view();
+            if (!m_viewSettings.spaceMouseCamera) {
+                stopSpaceMouse(); // Camera block: SpaceMouse off
+            }
             update(); // next frame; no item rebuild, no upload
         });
     }
@@ -172,6 +186,9 @@ ViewportItem::ViewportItem(QQuickItem* parent) : QQuickRhiItem(parent)
                 touchPivotMarker();
                 update();
             });
+        }
+        if (TransformController* transform = TransformController::instance()) {
+            connect(transform, &TransformController::facesChanged, this, &ViewportItem::onSceneChanged);
         }
         if (HollowController* hollow = HollowController::instance()) {
             connect(hollow, &HollowController::geometryChanged, this, &ViewportItem::onSceneChanged);
@@ -227,11 +244,23 @@ void ViewportItem::onSceneChanged()
     const bool hadModel = hasModel();
     const qint64 triangles = triangleCount();
     m_items.clear();
+    m_keptMeshes.clear();
     m_worldBounds = {};
     if (scene) {
+        for (const core::Plate& plate : scene->scene().plates()) {
+            if (plate.id != scene->scene().activePlateId()) {
+                for (const core::SceneObject& o : plate.objects) {
+                    m_keptMeshes.push_back(o.mesh);
+                }
+            }
+        }
         const auto& objects = scene->scene().objects();
         m_items.reserve(objects.size());
         for (const core::SceneObject& o : objects) {
+            if (o.hidden) {
+                m_keptMeshes.push_back(o.mesh); // GPU buffer kept: showing it again uploads nothing
+                continue;
+            }
             const core::WorldTransform w = scene->worldTransform(o);
             RenderItem item;
             item.id = o.id;
@@ -240,6 +269,7 @@ void ViewportItem::onSceneChanged()
             item.selected = scene->scene().isSelected(o.id);
             item.outOfVolume =
                 core::volumeViolations(w.bounds, scene->scene().volume()) != core::kInsideVolume;
+            item.sunk = w.bounds.valid && w.bounds.min.z < -1e-6;
             m_items.push_back(std::move(item));
             if (w.bounds.valid) {
                 m_worldBounds.extend({float(w.bounds.min.x), float(w.bounds.min.y), float(w.bounds.min.z)});
@@ -296,6 +326,18 @@ void ViewportItem::onSceneChanged()
                                                                                  : RenderItem::Support;
             item.overlay = item.style == RenderItem::SupportGhost;
             item.category = core::ViewCategory::Holes;
+            m_items.push_back(std::move(item));
+        }
+    }
+    if (TransformController* transform = TransformController::instance()) {
+        const QMatrix4x4 model = toQMatrix(transform->worldTransform());
+        for (auto& face : transform->faceDisplay()) {
+            RenderItem item;
+            item.id = 0; // not pickable as a model
+            item.mesh = std::move(face.mesh);
+            item.model = model;
+            item.style = face.hovered ? RenderItem::PlaceFaceHover : RenderItem::PlaceFace;
+            item.overlay = true;
             m_items.push_back(std::move(item));
         }
     }
@@ -458,6 +500,9 @@ void ViewportItem::startSectionJob(int layer)
     };
     std::vector<Part> parts;
     for (const core::SceneObject& o : scene->scene().objects()) {
+        if (o.hidden) {
+            continue;
+        }
         const core::WorldTransform w = scene->worldTransform(o);
         parts.push_back({o.mesh, w.linear, w.translation});
     }
@@ -616,6 +661,7 @@ void ViewportItem::loadFile(const QUrl& url)
 
 void ViewportItem::fitView()
 {
+    stopSpaceMouse(); // a stuck SpaceMouse state would move the camera away again
     m_camera.fit(fitBounds(), aspect());
     update();
 }
@@ -672,6 +718,7 @@ void ViewportItem::setCameraState(const QVariantMap& state)
 
 void ViewportItem::resetView()
 {
+    stopSpaceMouse();
     m_camera = core::OrbitCamera();
     m_camera.fit(fitBounds(), aspect());
     update();
@@ -788,7 +835,8 @@ void ViewportItem::mousePressEvent(QMouseEvent* event)
             event->accept();
             return;
         }
-        if (m_gizmoShownMode == core::GizmoMode::Move && m_idPickSupported && !m_pickInFlight) {
+        if (m_gizmoShownMode == core::GizmoMode::Move && m_idPickSupported && !m_pickInFlight &&
+            !(TransformController::instance() && TransformController::instance()->placeOnFace())) {
             // Might be a press on the selected model's body: ask the pick pass before navigating.
             m_bodyPickPending = true;
             m_bodyClickPending = false;
@@ -827,6 +875,12 @@ void ViewportItem::mouseMoveEvent(QMouseEvent* event)
     }
     if (m_bodyPickPending) {
         m_bodyLatestPos = event->position(); // wait for the pick: body drag or navigation
+        event->accept();
+        return;
+    }
+    if (!m_viewSettings.mouseCamera) {
+        // Camera block: Mouse off. Drags do not move the camera, and the press stays a click however the cursor
+        // moves (placing supports while flying with the SpaceMouse).
         event->accept();
         return;
     }
@@ -906,8 +960,18 @@ void ViewportItem::mouseReleaseEvent(QMouseEvent* event)
             supports->click({r.origin.x, r.origin.y, r.origin.z},
                             {r.direction.x, r.direction.y, r.direction.z},
                             event->modifiers().testFlag(Qt::ControlModifier));
+        } else if (TransformController* transform = TransformController::instance();
+                   m_dragButton == Qt::LeftButton && !m_movedSincePress && transform && transform->placeOnFace()) {
+            // Place on face: a click on a highlighted face puts it down; elsewhere it does nothing.
+            const core::Ray r = rayAt(event->position());
+            transform->clickFace({r.origin.x, r.origin.y, r.origin.z}, {r.direction.x, r.direction.y, r.direction.z});
         } else if (m_dragButton == Qt::LeftButton && !m_movedSincePress) {
             requestPick(event->position(), PickPurpose::Select, event->modifiers());
+        } else if (m_dragButton == Qt::RightButton && !m_movedSincePress && !(hollow && hollow->active()) &&
+                   !(supports && supports->active())) {
+            // Waits out a right double-click (orbit center) before asking the pick.
+            m_contextPos = event->position();
+            m_contextTimer.start();
         }
         m_dragButton = Qt::NoButton;
     }
@@ -918,6 +982,13 @@ void ViewportItem::mouseDoubleClickEvent(QMouseEvent* event)
 {
     // Qt sends press, release, press, double-click, release: both clicks select as usual (the same model),
     // the pivot pick runs after the selection pick.
+    if (!m_viewSettings.mouseCamera) {
+        event->accept(); // Camera block: Mouse off, no orbit center change
+        return;
+    }
+    if (event->button() == Qt::RightButton) {
+        m_contextTimer.stop(); // a right double-click is no context menu request
+    }
     if (event->button() == Qt::RightButton && m_navSettings.doubleClickPivot) {
         // Reset the orbit center: selected models' center, or the plate center without a selection.
         core::Vec3 center{0.0f, 0.0f, 0.0f};
@@ -1046,6 +1117,10 @@ void ViewportItem::hoverMoveEvent(QHoverEvent* event)
     if (HollowController* hollow = HollowController::instance(); hollow && hollow->active()) {
         const core::Ray r = rayAt(event->position());
         hollow->hover({r.origin.x, r.origin.y, r.origin.z}, {r.direction.x, r.direction.y, r.direction.z});
+    }
+    if (TransformController* transform = TransformController::instance(); transform && transform->placeOnFace()) {
+        const core::Ray r = rayAt(event->position());
+        transform->hoverFace({r.origin.x, r.origin.y, r.origin.z}, {r.direction.x, r.direction.y, r.direction.z});
     }
     updateSection(event->position());
     if (m_gizmoShownMode != core::GizmoMode::None && !gizmoDragging()) {
@@ -1282,6 +1357,18 @@ void ViewportItem::applyPick(quint64 pickId, float distance, quint64 objectId)
         runPendingPivot();
         return;
     }
+    if (m_pickPurpose == PickPurpose::Context) {
+        m_pickInFlight = false;
+        if (objectId != 0) {
+            SceneController* scene = SceneController::instance();
+            if (scene && !scene->scene().isSelected(objectId)) {
+                scene->selectObject(objectId, Qt::NoModifier);
+            }
+            emit contextMenuRequested(objectId, m_contextPos);
+        }
+        runPendingPivot();
+        return;
+    }
     if (m_pickPurpose == PickPurpose::Body) {
         m_pickInFlight = false;
         m_bodyPickPending = false;
@@ -1354,26 +1441,67 @@ void ViewportItem::onSpaceMouseMotion(const input::SpaceMouseState& state)
 {
     m_smRaw = {state.tx, state.ty, state.tz, state.rx, state.ry, state.rz};
     emit spaceMouseAxesChanged();
-    if (!window() || !window()->isActive()) {
+    if (!spaceMouseAccepted()) {
         stopSpaceMouse();
         return;
     }
     m_smState = state;
+    m_smEventClock.restart();
+    m_smStateSimulated = m_smSimulated;
     hideSection();
     m_turnTimer.stop();
     if (!m_smActive) {
         m_smActive = true;
         m_smClock.restart();
     }
-    update();
+    if (auto* preview = previewTarget()) {
+        preview->update(); // frames for the preview; the hidden 3D view is not redrawn
+    } else {
+        update();
+    }
+}
+
+bool ViewportItem::spaceMouseAccepted() const
+{
+    return window() && (m_smSimulated || window()->isActive()) && m_viewSettings.spaceMouseCamera;
+}
+
+LayerPreviewItem* ViewportItem::previewTarget() const
+{
+    auto* p = qobject_cast<LayerPreviewItem*>(m_layerPreview.data());
+    return p && p->isVisible() ? p : nullptr;
+}
+
+void ViewportItem::setLayerPreview(QQuickItem* item)
+{
+    if (item != m_layerPreview) {
+        m_layerPreview = item;
+        emit layerPreviewChanged();
+    }
+}
+
+void ViewportItem::simulateSpaceMouse(const input::SpaceMouseState& state)
+{
+    m_smSimulated = true;
+    onSpaceMouseMotion(state);
+    m_smSimulated = false;
+}
+
+void ViewportItem::simulateSpaceMouseButton(int index)
+{
+    m_smSimulated = true;
+    onSpaceMouseButton(index, true);
+    m_smSimulated = false;
 }
 
 void ViewportItem::onSpaceMouseButton(int index, bool pressed)
 {
-    if (!pressed || !window() || !window()->isActive()) {
+    if (!pressed || !spaceMouseAccepted()) {
         return;
     }
-    if (index == 0) {
+    if (auto* preview = previewTarget(); preview && (index == 0 || index == 1)) {
+        preview->fit(); // Fit and Reset both fit the layer
+    } else if (index == 0) {
         fitView();
     } else if (index == 1) {
         resetView();
@@ -1435,9 +1563,35 @@ void ViewportItem::advanceSpaceMouse()
     if (!m_smActive) {
         return;
     }
+    // A held cap keeps sending events (sensor noise changes the values); a state with no event for 2 s is a lost
+    // release event, not a hand on the cap: stop instead of moving the camera on forever.
+    if (!m_smStateSimulated && m_smEventClock.elapsed() > 2000) {
+        qCInfo(lcViewport, "SpaceMouse: no motion event for %lld ms while moving (t %.2f %.2f %.2f r %.2f %.2f %.2f); "
+                           "stopped", static_cast<long long>(m_smEventClock.elapsed()), double(m_smState.tx),
+                double(m_smState.ty), double(m_smState.tz), double(m_smState.rx), double(m_smState.ry),
+                double(m_smState.rz));
+        stopSpaceMouse();
+        return;
+    }
     const float dt = std::clamp(static_cast<float>(m_smClock.restart()) / 1000.0f, 0.0f, 0.05f);
     const core::Axes6 axes{
         {m_smState.tx, m_smState.ty, m_smState.tz, m_smState.rx, m_smState.ry, m_smState.rz}};
+    if (auto* preview = previewTarget()) {
+        // 2D layer view: pan and zoom only. Pan comes as a fraction of the view per second (distance 1).
+        core::Axes6 flat = axes;
+        flat.v[core::kAxisRx] = flat.v[core::kAxisRy] = flat.v[core::kAxisRz] = 0.0f;
+        const core::CameraDelta step = core::mapSpaceMouse(flat, m_spaceMouseSettings, dt, 1.0f);
+        if (step.isZero()) {
+            m_smActive = false; // released, inside the dead zone or rotation only: nothing to do
+            return;
+        } else {
+            // Object mode: the layer follows the cap (the camera delta moves the other way).
+            const double w = preview->width();
+            preview->navigate(-double(step.panX) * w, double(step.panY) * w, 1.0 / double(step.zoomFactor));
+        }
+        preview->update();
+        return;
+    }
     const core::CameraDelta delta =
         core::mapSpaceMouse(axes, m_spaceMouseSettings, dt, m_camera.speedDistance());
     if (delta.isZero()) {

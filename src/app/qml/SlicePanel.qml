@@ -15,6 +15,17 @@ Pane {
     readonly property string separatorId: "__separator__"
     signal goToCheck(string id)
 
+    function startExportAll(folder) {
+        const existing = Slicing.exportAllConflicts(folder)
+        if (existing.length > 0) {
+            exportAllReplace.folder = folder
+            exportAllReplace.names = existing
+            exportAllReplace.open()
+        } else {
+            Slicing.exportAllPlates(folder)
+        }
+    }
+
     function openExportDialog() {
         exportFileDialog.selectedFile = "file:///" + Slicing.suggestedFileName
         exportFileDialog.open()
@@ -23,6 +34,7 @@ Pane {
     property string pendingSelection: ""
     property string message: ""
     property bool messageIsError: false
+    property bool islandsExpanded: false // the island list under the islands check
 
     function showMessage(text, isError) {
         message = text
@@ -41,7 +53,10 @@ Pane {
     function isModified(key) { return Resins.modifiedFields.indexOf(key) >= 0 }
     // Untyped on purpose: Qt 6.8's qmlcachegen turns a typed binding with indexOf into C++ that narrows qsizetype.
     function isSupported(key) { return Printers.unsupported.indexOf(key) < 0 }
-    function isSet(key) { return Resins.values[key] > 0 }
+    // Lift and speed of the active plate when it has its own (add-multiple-plates).
+    function isPlateField(key) { return Slicing.ownMotion && Slicing.motionKeys.indexOf(key) >= 0 }
+    function valueOf(key) { return root.isPlateField(key) ? Slicing.motionValues[key] : Resins.values[key] }
+    function isSet(key) { return root.valueOf(key) > 0 }
 
     // One numeric parameter: label, field (wheel/arrow stepping), unit, edited marker (click: reset), error.
     component ParamRow: ColumnLayout {
@@ -58,6 +73,8 @@ Pane {
         // Dimmed but editable while the value has no effect (e.g. Lift speed 2 without Lift height 2).
         property bool dimmed: false
         property string dimmedHint
+        readonly property bool plateField: root.isPlateField(key)
+        readonly property bool marked: plateField || root.isModified(key)
         Layout.fillWidth: true
         spacing: 1
         RowLayout {
@@ -72,24 +89,25 @@ Pane {
                 implicitWidth: 4
                 Layout.fillHeight: true
                 radius: 2
-                color: palette.highlight
-                opacity: root.isModified(row.key) ? 1 : 0
+                color: row.plateField ? "#ffb74d" : palette.highlight
+                opacity: row.marked ? 1 : 0
                 MouseArea {
                     anchors.fill: parent
                     anchors.margins: -3
-                    enabled: root.isModified(row.key)
+                    enabled: row.marked
                     cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: Resins.resetField(row.key)
+                    onClicked: row.plateField ? Slicing.resetMotionField(row.key) : Resins.resetField(row.key)
                 }
-                ToolTip.visible: markerHover.hovered && root.isModified(row.key)
-                ToolTip.text: qsTr("Changed from the profile — click to reset")
+                ToolTip.visible: markerHover.hovered && row.marked
+                ToolTip.text: row.plateField ? qsTr("This plate's value — click to take the resin's")
+                                             : qsTr("Changed from the profile — click to reset")
                 HoverHandler { id: markerHover }
             }
             Label {
                 text: row.label
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                font.bold: root.isModified(row.key)
+                font.bold: row.marked
                 opacity: row.supported && !row.dimmed ? 1 : 0.45
             }
             NumberField {
@@ -99,9 +117,9 @@ Pane {
                 decimals: row.decimals
                 step: row.step
                 unitKind: row.unitKind
-                value: Resins.values[row.key] === undefined ? 0 : Resins.values[row.key]
-                color: Resins.fieldErrors[row.key] !== undefined ? "#ff8a80" : palette.text
-                onCommitted: v => Resins.setField(row.key, v)
+                value: root.valueOf(row.key) === undefined ? 0 : root.valueOf(row.key)
+                color: !row.plateField && Resins.fieldErrors[row.key] !== undefined ? "#ff8a80" : palette.text
+                onCommitted: v => row.plateField ? Slicing.setMotionField(row.key, v) : Resins.setField(row.key, v)
             }
             Label { text: row.unitKind === "speed" ? Preferences.speedLabel : row.unit; opacity: 0.7; Layout.preferredWidth: 44 }
         }
@@ -304,6 +322,116 @@ Pane {
                               : qsTr("File format and version written")
             }
         }
+        // Export all plates (add-multiple-plates): a folder, one file per plate with models.
+        Button {
+            objectName: "exportAllButton"
+            Layout.fillWidth: true
+            visible: Scene.plateCount > 1
+            text: qsTr("Export all plates…")
+            enabled: !Slicing.exporting && !Slicing.exportingAll && Slicing.outputExtension !== ""
+            onClicked: exportAllFolder.open()
+            ToolTip.visible: hovered
+            ToolTip.delay: 500
+            ToolTip.text: qsTr("Slices every plate with models in turn and writes one .%1 file per plate into a folder").arg(Slicing.outputExtension)
+        }
+        FolderDialog {
+            id: exportAllFolder
+            objectName: "exportAllFolder"
+            title: qsTr("Export all plates into")
+            onAccepted: root.startExportAll(selectedFolder)
+        }
+        Dialog {
+            id: exportAllReplace
+            objectName: "exportAllReplace"
+            property url folder
+            property var names: []
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            modal: true
+            title: qsTr("Replace files?")
+            width: Math.min(460, parent ? parent.width - 40 : 460)
+            standardButtons: Dialog.Yes | Dialog.Cancel
+            Label {
+                width: parent.width
+                text: qsTr("These files exist and will be replaced:") + "\n" + exportAllReplace.names.join("\n")
+                wrapMode: Text.Wrap
+            }
+            onAccepted: Slicing.exportAllPlates(folder)
+        }
+        Popup {
+            id: exportAllProgress
+            objectName: "exportAllProgress"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            modal: true
+            closePolicy: Popup.NoAutoClose
+            visible: Slicing.exportingAll
+            padding: 16
+            ColumnLayout {
+                spacing: 8
+                Label { text: qsTr("Exporting all plates"); font.bold: true }
+                Label { objectName: "exportAllText"; text: Slicing.exportAllText }
+                ProgressBar {
+                    Layout.preferredWidth: 320
+                    value: Slicing.exporting ? Slicing.exportProgress : Slicing.progress
+                }
+                Button {
+                    objectName: "exportAllCancel"
+                    text: qsTr("Cancel")
+                    Layout.alignment: Qt.AlignRight
+                    onClicked: Slicing.cancelExportAll()
+                }
+            }
+        }
+        Dialog {
+            id: exportAllReport
+            objectName: "exportAllReport"
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            modal: true
+            title: qsTr("Export all plates")
+            width: Math.min(520, parent ? parent.width - 40 : 520)
+            standardButtons: Dialog.Ok
+            ColumnLayout {
+                width: parent.width
+                spacing: 6
+                Label { text: Slicing.exportMessage; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                Repeater {
+                    model: Slicing.exportAllReport
+                    delegate: ColumnLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: modelData.skipped ? "–  " + modelData.plate + " — " + qsTr("skipped: no models")
+                                  : (modelData.ok ? "✓  " : "✕  ") + modelData.plate + " — " +
+                                    (modelData.ok ? qsTr("%1 (%2 MB)").arg(modelData.file).arg(modelData.sizeMb.toFixed(1))
+                                                  : modelData.message)
+                            color: modelData.ok ? palette.windowText : "#ff8a80"
+                            opacity: modelData.skipped ? 0.6 : 1
+                        }
+                        Repeater {
+                            model: modelData.warnings
+                            delegate: Label {
+                                required property string modelData
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 18
+                                text: "⚠  " + modelData
+                                color: "#ffcc80"
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Connections {
+            target: Slicing
+            function onExportAllFinished(cancelled) { exportAllReport.open() }
+        }
         ProgressBar {
             objectName: "exportProgress"
             Layout.fillWidth: true
@@ -434,23 +562,115 @@ Pane {
             opacity: Slicing.outdated || Slicing.busy ? 0.55 : 1
             Repeater {
                 model: Slicing.checks
-                delegate: ItemDelegate {
+                delegate: ColumnLayout {
+                    id: checkRow
                     required property var modelData
-                    objectName: "check_" + modelData.id
+                    readonly property bool islandRow: modelData.id === "islands" && !modelData.ok && modelData.known
                     Layout.fillWidth: true
-                    padding: 2
-                    leftPadding: 4
-                    enabled: !modelData.ok && modelData.known
-                    contentItem: Label {
-                        text: (modelData.ok ? "✓  " : modelData.known ? "⚠  " : "…  ") + modelData.text
-                        color: modelData.ok ? "#a5d6a7" : modelData.known ? "#ffcc80" : palette.windowText
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 12
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        // The island list: a click on an island shows it in the Layers preview.
+                        ToolButton {
+                            objectName: checkRow.islandRow ? "islandsExpander" : ""
+                            visible: checkRow.islandRow
+                            text: root.islandsExpanded ? "▾" : "▸"
+                            flat: true
+                            padding: 0
+                            implicitWidth: 20
+                            implicitHeight: 20
+                            onClicked: root.islandsExpanded = !root.islandsExpanded
+                            ToolTip.visible: hovered
+                            ToolTip.text: root.islandsExpanded ? qsTr("Hide the islands") : qsTr("List the islands")
+                            ToolTip.delay: 500
+                        }
+                        ItemDelegate {
+                            objectName: "check_" + checkRow.modelData.id
+                            Layout.fillWidth: true
+                            padding: 2
+                            leftPadding: checkRow.islandRow ? 0 : 4
+                            enabled: !checkRow.modelData.ok && checkRow.modelData.known
+                            contentItem: Label {
+                                text: (checkRow.modelData.ok ? "✓  " : checkRow.modelData.known ? "⚠  " : "…  ") + checkRow.modelData.text
+                                color: checkRow.modelData.ok ? "#a5d6a7" : checkRow.modelData.known ? "#ffcc80" : palette.windowText
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                            }
+                            onClicked: root.goToCheck(checkRow.modelData.id)
+                            ToolTip.visible: hovered && enabled
+                            ToolTip.text: qsTr("Show it")
+                            ToolTip.delay: 500
+                        }
                     }
-                    onClicked: root.goToCheck(modelData.id)
-                    ToolTip.visible: hovered && enabled
-                    ToolTip.text: qsTr("Show it")
-                    ToolTip.delay: 500
+                    ColumnLayout {
+                        objectName: checkRow.islandRow ? "islandList" : ""
+                        visible: checkRow.islandRow && root.islandsExpanded
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 20
+                        spacing: 0
+                        RowLayout {
+                            spacing: 2
+                            ToolButton {
+                                objectName: checkRow.islandRow ? "islandPrev" : ""
+                                text: "◀"
+                                padding: 0
+                                implicitWidth: 24
+                                implicitHeight: 22
+                                onClicked: Slicing.stepIsland(-1)
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Previous island  [")
+                                ToolTip.delay: 500
+                            }
+                            ToolButton {
+                                objectName: checkRow.islandRow ? "islandNext" : ""
+                                text: "▶"
+                                padding: 0
+                                implicitWidth: 24
+                                implicitHeight: 22
+                                onClicked: Slicing.stepIsland(1)
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Next island  ]")
+                                ToolTip.delay: 500
+                            }
+                            Label {
+                                text: Slicing.pickedIsland >= 0
+                                      ? qsTr("%1 of %2").arg(Slicing.pickedIsland + 1).arg(Slicing.islandModel.count)
+                                      : qsTr("%1 islands").arg(Slicing.islandModel.count)
+                                font.pixelSize: 11
+                                opacity: 0.7
+                            }
+                        }
+                        ListView {
+                            id: islandView
+                            objectName: checkRow.islandRow ? "islandListView" : ""
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(count * 20, 180)
+                            clip: true
+                            model: Slicing.islandModel
+                            currentIndex: Slicing.pickedIsland
+                            onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                            ScrollBar.vertical: ScrollBar { policy: islandView.contentHeight > islandView.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
+                            delegate: ItemDelegate {
+                                required property int index
+                                required property int layerNo
+                                required property real heightMm
+                                required property real areaMm2
+                                width: ListView.view.width
+                                height: 20
+                                padding: 1
+                                leftPadding: 4
+                                highlighted: index === Slicing.pickedIsland
+                                contentItem: Label {
+                                    text: Preferences.lengthUnit < 0 ? "" : qsTr("Layer %1 · %2 · %3").arg(layerNo + 1)
+                                          .arg(Preferences.formatLength(heightMm, 2)).arg(Preferences.formatArea(areaMm2, 2))
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                                onClicked: Slicing.pickIsland(index)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -599,6 +819,28 @@ Pane {
                         Label { text: ""; Layout.preferredWidth: 36 }
                     }
                     ParamRow { key: "transitionLayers"; label: qsTr("Transition layers"); unit: ""; decimals: 0; step: 1 }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    CheckBox {
+                        objectName: "ownMotion"
+                        text: qsTr("Own lift and speed for this plate")
+                        checked: Slicing.ownMotion
+                        onToggled: Slicing.setOwnMotion(checked)
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: qsTr("Lift and retract heights and speeds of this plate instead of the resin's; exposure stays the resin's")
+                    }
+                    Label {
+                        visible: Slicing.ownMotion
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 6
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 11
+                        opacity: 0.75
+                        text: qsTr("Fields marked orange belong to %1 and are not saved into the resin.").arg(Scene.activePlateName)
+                    }
                 }
                 PanelSection {
                     title: qsTr("Bottom layers")

@@ -12,6 +12,7 @@ add_library(resintinker_core STATIC
     src/markers.cpp
     src/gizmo.cpp
     src/bvh.cpp
+    src/hull.cpp
     src/support.cpp
     src/hollow.cpp
     src/printer.cpp

@@ -61,6 +61,9 @@ Pane {
                                 Layout.fillWidth: true
                                 value: [Transform.posX, Transform.posY, Transform.posZ][index]
                                 enabled: index < 2 || !Transform.keepOnPlate
+                                ToolTip.visible: index === 2 && hovered && !Transform.keepOnPlate
+                                ToolTip.delay: 600
+                                ToolTip.text: qsTr("A negative Z sinks the model: the part below the plate is not printed")
                                 unitKind: "length"
                                 onCommitted: v => Transform.setPosition(index, v)
                             }
@@ -80,7 +83,7 @@ Pane {
                         Button {
                             text: qsTr("Drop to plate")
                             Layout.fillWidth: true
-                            enabled: !Transform.keepOnPlate && Transform.posZ > 0
+                            enabled: !Transform.keepOnPlate && Transform.posZ !== 0
                             onClicked: Transform.dropToPlate()
                         }
                     }
@@ -89,6 +92,15 @@ Pane {
                         text: qsTr("Keep on plate")
                         checked: Transform.keepOnPlate
                         onClicked: Transform.setKeepOnPlate(checked)
+                    }
+                    Label {
+                        objectName: "sunkNote"
+                        Layout.fillWidth: true
+                        visible: Transform.sunkDepth > 0
+                        text: qsTr("Sunk by %1 — the part below the plate is not printed")
+                              .arg(Preferences.formatLength(Transform.sunkDepth, 2))
+                        wrapMode: Text.Wrap
+                        color: "#ffb74d"
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -124,13 +136,14 @@ Pane {
                     toggleToolTip: qsTr("Free rotate: drag the handles in the view (R)")
                     toggleChecked: Transform.gizmoMode === 2
                     onToggleClicked: Transform.toggleGizmo(2)
-                    enabled: Transform.hasModel
+                    toggleEnabled: Transform.hasModel
 
                     Repeater {
                         model: 3
                         RowLayout {
                             required property int index
                             Layout.fillWidth: true
+                            enabled: Transform.hasModel
                             AxisLabel { axis: index }
                             NumberField {
                                 objectName: "rot" + index
@@ -153,6 +166,7 @@ Pane {
                     }
                     RowLayout {
                         Layout.fillWidth: true
+                        enabled: Transform.hasModel
                         Label { text: qsTr("Step") }
                         NumberField {
                             implicitWidth: 56
@@ -171,6 +185,39 @@ Pane {
                                 onClicked: Transform.rotationStep = modelData
                             }
                         }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Button {
+                            objectName: "placeOnFaceButton"
+                            text: qsTr("Place on face")
+                            Layout.fillWidth: true
+                            checkable: true
+                            checked: Transform.placeOnFace
+                            enabled: Transform.hasModel
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 600
+                            ToolTip.text: qsTr("Click a flat face of the model to put it on the plate (L)")
+                            onClicked: Transform.togglePlaceOnFace()
+                        }
+                        Button {
+                            objectName: "layFlatButton"
+                            text: Transform.layFlatBusy ? qsTr("Computing…") : qsTr("Lay flat")
+                            Layout.fillWidth: true
+                            enabled: Transform.canLayFlat && !Transform.layFlatBusy
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 600
+                            ToolTip.text: qsTr("Put every selected model on its largest flat face")
+                            onClicked: Transform.layFlat()
+                        }
+                    }
+                    Label {
+                        objectName: "placeOnFaceStatus"
+                        Layout.fillWidth: true
+                        visible: Transform.placeOnFace
+                        text: Transform.placeOnFaceStatus
+                        wrapMode: Text.Wrap
+                        opacity: 0.75
                     }
                 }
 

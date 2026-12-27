@@ -1,6 +1,7 @@
 #include "resintinker/core/mesh.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace resintinker::core {
@@ -58,6 +59,55 @@ void Mesh::placeOnPlate()
     }
     const Vec3 c = m_bounds.center();
     translate({-c.x, -c.y, -m_bounds.min.z});
+}
+
+std::uint32_t packNormal(double x, double y, double z)
+{
+    // Octahedral mapping onto [-1, 1]^2, then 16 bits per axis in [1, 65535] (0 is "no normal").
+    const double l1 = std::abs(x) + std::abs(y) + std::abs(z);
+    double u = x / l1, v = y / l1;
+    if (z < 0) {
+        const double ou = u;
+        u = (1.0 - std::abs(v)) * (ou >= 0 ? 1.0 : -1.0);
+        v = (1.0 - std::abs(ou)) * (v >= 0 ? 1.0 : -1.0);
+    }
+    auto q = [](double c) {
+        return static_cast<std::uint32_t>(std::clamp(std::lround((c * 0.5 + 0.5) * 65534.0) + 1L, 1L, 65535L));
+    };
+    return q(u) | (q(v) << 16);
+}
+
+Vec3 unpackNormal(std::uint32_t packed)
+{
+    if (packed == 0) {
+        return {};
+    }
+    const double u = (double(packed & 0xFFFFu) - 1.0) / 65534.0 * 2.0 - 1.0;
+    const double v = (double(packed >> 16) - 1.0) / 65534.0 * 2.0 - 1.0;
+    double x = u, y = v;
+    const double z = 1.0 - std::abs(u) - std::abs(v);
+    if (z < 0) {
+        x = (1.0 - std::abs(v)) * (u >= 0 ? 1.0 : -1.0);
+        y = (1.0 - std::abs(u)) * (v >= 0 ? 1.0 : -1.0);
+    }
+    const double len = std::sqrt(x * x + y * y + z * z);
+    return {float(x / len), float(y / len), float(z / len)};
+}
+
+std::vector<std::uint32_t> packedVertexNormals(const Mesh& mesh)
+{
+    const std::vector<float>& p = mesh.positions();
+    std::vector<std::uint32_t> out(p.size() / 3);
+    for (std::size_t t = 0; t < mesh.triangleCount(); ++t) {
+        const float* v = &p[t * 9];
+        const double ax = double(v[3]) - v[0], ay = double(v[4]) - v[1], az = double(v[5]) - v[2];
+        const double bx = double(v[6]) - v[0], by = double(v[7]) - v[1], bz = double(v[8]) - v[2];
+        const double nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+        const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        const std::uint32_t packed = len > 0.0 && std::isfinite(len) ? packNormal(nx, ny, nz) : 0u;
+        out[t * 3] = out[t * 3 + 1] = out[t * 3 + 2] = packed;
+    }
+    return out;
 }
 
 } // namespace resintinker::core

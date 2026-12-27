@@ -13,6 +13,7 @@ ColumnLayout {
     property string toggleToolTip: ""
     property bool toggleChecked: false
     property string toggleObjectName: ""
+    property bool toggleEnabled: true
     signal toggleClicked()
     default property alias content: body.data
 
@@ -38,6 +39,7 @@ ColumnLayout {
             visible: root.toggleText !== ""
             text: root.toggleText
             selected: root.toggleChecked
+            enabled: root.toggleEnabled
             implicitWidth: 64
             ToolTip.visible: hovered
             ToolTip.delay: 500

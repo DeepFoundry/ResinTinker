@@ -12,6 +12,7 @@ Item {
     property int singleCount: 0
     property int singleValue: 0
     property string singleLabel: ""
+    property var singleTicks: [] // layers marked on the single slider (islands)
     signal singleMoved(int layer)
 
     implicitWidth: 92
@@ -45,6 +46,39 @@ Item {
                 const step = event.angleDelta.y > 0 ? 1 : (event.angleDelta.y < 0 ? -1 : 0)
                 if (step !== 0)
                     root.singleMoved(Math.max(0, Math.min(root.singleCount - 1, root.singleValue + step)))
+            }
+        }
+    }
+    // Ticks at marked layers, left of the track; repainted only when the list or the size changes.
+    Canvas {
+        id: ticks
+        objectName: root.single ? "previewIslandTicks" : ""
+        readonly property int tickCount: root.single ? root.singleTicks.length : 0
+        visible: root.single && tickCount > 0
+        x: one.x - 6
+        y: one.y
+        width: 10
+        height: one.height
+        onTickCountChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        Connections {
+            target: root
+            function onSingleTicksChanged() { ticks.requestPaint() }
+            function onSingleCountChanged() { ticks.requestPaint() }
+        }
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            const n = root.singleCount
+            if (!root.single || n < 1)
+                return
+            const hh = one.handle ? one.handle.height : 0
+            const span = Math.max(1, one.availableHeight - hh)
+            ctx.fillStyle = "#ff5555"
+            for (const layer of root.singleTicks) {
+                const p = n > 1 ? layer / (n - 1) : 0
+                const yy = one.topPadding + (1 - p) * span + hh / 2
+                ctx.fillRect(0, Math.round(yy) - 1, width, 2)
             }
         }
     }

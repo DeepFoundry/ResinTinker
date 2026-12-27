@@ -213,6 +213,17 @@ int main(int argc, char* argv[])
                        "check; screenshot, exit 0/1."),
         QStringLiteral("png"));
     parser.addOption(autoSliceTestOption);
+    QCommandLineOption platesTestOption(
+        QStringLiteral("self-test-plates"),
+        QStringLiteral("Development: several plates (switch, move, rename, per-plate settings, Export all, "
+                       "project); screenshot, exit 0/1."),
+        QStringLiteral("png"));
+    parser.addOption(platesTestOption);
+    QCommandLineOption placeTestOption(
+        QStringLiteral("self-test-place"),
+        QStringLiteral("Development: Place on face, Lay flat and sinking below the plate; screenshot, exit 0/1."),
+        QStringLiteral("png"));
+    parser.addOption(placeTestOption);
     QCommandLineOption exportChecksTestOption(
         QStringLiteral("self-test-export-checks"),
         QStringLiteral("Development: checks before export in the Slice mode (islands, volume, navigation, "
@@ -509,6 +520,18 @@ int main(int argc, char* argv[])
     if (parser.isSet(autoSliceTestOption) && !engine.rootObjects().isEmpty()) {
         if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst())) {
             runAutoSliceSelfTest(window, &scene, &resins, &slicing, parser.value(autoSliceTestOption));
+        }
+    }
+    if (parser.isSet(placeTestOption) && !engine.rootObjects().isEmpty()) {
+        if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst())) {
+            runPlaceSelfTest(window, window->findChild<ViewportItem*>(QStringLiteral("viewport")), &scene,
+                             &transform, parser.value(placeTestOption));
+        }
+    }
+    if (parser.isSet(platesTestOption) && !engine.rootObjects().isEmpty()) {
+        if (auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst())) {
+            runPlatesSelfTest(window, window->findChild<ViewportItem*>(QStringLiteral("viewport")), &scene,
+                              &slicing, &resins, &project, parser.value(platesTestOption));
         }
     }
     if (parser.isSet(exportChecksTestOption) && !engine.rootObjects().isEmpty()) {

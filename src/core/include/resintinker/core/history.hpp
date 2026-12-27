@@ -32,6 +32,12 @@ public:
     }
 
     [[nodiscard]] const T& current() const { return m_current; }
+    // Rewrites the current state in place: no undo step, the undo and redo stacks stay (e.g. the active plate).
+    void replaceCurrent(T state)
+    {
+        m_current = std::move(state);
+        m_lastKey.clear();
+    }
     [[nodiscard]] bool canUndo() const { return !m_undo.empty(); }
     [[nodiscard]] bool canRedo() const { return !m_redo.empty(); }
 

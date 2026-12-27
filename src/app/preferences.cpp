@@ -587,6 +587,27 @@ void Preferences::setViewTrapped(bool value)
     updateView(v);
 }
 
+void Preferences::setMouseCamera(bool value)
+{
+    auto v = m_view;
+    v.mouseCamera = value;
+    updateView(v);
+}
+
+void Preferences::setSpaceMouseCamera(bool value)
+{
+    auto v = m_view;
+    v.spaceMouseCamera = value;
+    updateView(v);
+}
+
+void Preferences::setSupportAvoidCrossing(bool value)
+{
+    auto v = m_view;
+    v.avoidCrossing = value;
+    updateView(v);
+}
+
 void Preferences::setViewCursorSection(bool value)
 {
     auto v = m_view;

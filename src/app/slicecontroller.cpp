@@ -121,6 +121,11 @@ SliceController::SliceController(SceneController* scene, PrinterController* prin
     }
     if (m_scene) {
         connect(m_scene, &SceneController::objectsChanged, this, &SliceController::checkOutdated);
+        // Plate switches and the plate's own lift and speed change the estimate.
+        connect(m_scene, &SceneController::objectsChanged, this, [this] {
+            updateStats();
+            emit motionChanged();
+        });
     }
     if (m_printers) {
         connect(m_printers, &PrinterController::printerChanged, this, [this] {
@@ -132,6 +137,7 @@ SliceController::SliceController(SceneController* scene, PrinterController* prin
         connect(m_resins, &ResinController::valuesChanged, this, [this] {
             checkOutdated();
             updateStats();
+            emit motionChanged(); // the resin's values show where the plate has none
         });
         connect(m_resins, &ResinController::currentChanged, this, [this] {
             checkOutdated();
@@ -149,7 +155,10 @@ SliceController::SliceController(SceneController* scene, PrinterController* prin
     });
     if (m_scene) {
         connect(m_scene, &SceneController::objectsChanged, this, &SliceController::scheduleAuto);
+        connect(m_scene, &SceneController::platesChanged, this, &SliceController::exportChanged); // file name
     }
+    connect(this, &SliceController::sliceFinished, this, &SliceController::onAllSliced);
+    connect(this, &SliceController::exportFinished, this, &SliceController::onAllWritten);
     if (m_printers) {
         connect(m_printers, &PrinterController::printerChanged, this, &SliceController::scheduleAuto);
     }
@@ -174,7 +183,7 @@ void SliceController::setAutoSlice(bool on)
 
 bool SliceController::needsSlice() const
 {
-    if (!m_scene || m_scene->scene().objects().empty()) {
+    if (!m_scene || !m_scene->scene().anyShown()) {
         return false;
     }
     const Fingerprint fp = fingerprint();
@@ -194,6 +203,9 @@ void SliceController::setHeld(bool on)
 
 void SliceController::scheduleAuto()
 {
+    if (m_all) {
+        return; // Export all drives the slicing
+    }
     if (!m_auto) {
         return;
     }
@@ -264,8 +276,7 @@ void SliceController::detectIslands()
                 }
                 self->m_retiredDetects.push_back(std::move(self->m_detect));
                 self->m_detect.reset();
-                self->m_islands = std::move(found);
-                self->m_islandMinPixels = minPixels;
+                self->setIslands(std::move(found), minPixels);
                 emit self->checksChanged();
                 emit self->islandsDetected();
             },
@@ -298,6 +309,18 @@ QVariantList SliceController::checks() const
     }
     add(QStringLiteral("volume"), outside, tr("All models inside the build volume"),
         tr("%n model(s) outside the build volume: parts outside are cut", "", outside), true);
+    // Hidden models are left out on purpose (reprints), but forgetting one prints an incomplete plate: shown only
+    // when there are some, and confirmed before export.
+    int hidden = 0;
+    if (m_scene) {
+        for (const core::SceneObject& o : m_scene->scene().objects()) {
+            hidden += o.hidden ? 1 : 0;
+        }
+    }
+    if (hidden > 0) {
+        add(QStringLiteral("hidden"), hidden, {},
+            tr("%n hidden model(s) on this plate: not sliced or exported", "", hidden), true);
+    }
     const bool islandsKnown = m_islandMinPixels >= 0;
     const int islands = static_cast<int>(m_islands.size());
     add(QStringLiteral("islands"), islands, islandsKnown ? tr("No unsupported islands") : tr("Checking islands…"),
@@ -329,8 +352,8 @@ QStringList SliceController::exportWarnings() const
 
 QString SliceController::checkMode(const QString& id) const
 {
-    if (id == QLatin1String("volume")) {
-        return QStringLiteral("transform");
+    if (id == QLatin1String("volume") || id == QLatin1String("hidden")) {
+        return QStringLiteral("transform"); // the Plates list shows the eye buttons
     }
     if (id == QLatin1String("islands") || id == QLatin1String("invalidSupports") ||
         id == QLatin1String("steepSupports")) {
@@ -409,6 +432,9 @@ core::SliceInput SliceController::makeInput(bool withSupports) const
         in.bvhs = &s->bvhs(); // Through holes
     }
     for (const auto& o : m_scene->scene().objects()) {
+        if (o.hidden) {
+            continue; // e.g. reprinting part of a plate
+        }
         const core::WorldTransform w = m_scene->worldTransform(o);
         core::SliceObject so;
         so.mesh = o.mesh;
@@ -420,11 +446,25 @@ core::SliceInput SliceController::makeInput(bool withSupports) const
     }
     if (withSupports) {
         if (SupportController* s = SupportController::instance()) {
-            for (auto& mesh : s->sliceMeshes()) {
+            std::vector<std::shared_ptr<const core::Mesh>> rafts;
+            for (auto& mesh : s->sliceMeshes(&rafts)) {
                 core::SliceObject so;
                 so.mesh = std::move(mesh);
+                so.role = core::SliceObject::Role::Support;
                 in.objects.push_back(std::move(so));
             }
+            // A model standing on the plate (no lift): a merged raft (one outline around all bases, which can
+            // reach under the model) keeps the raft gap away from it in the slice. Separate pads are never cut:
+            // their distance to the model is a matter of where the supports stand.
+            const core::SupportPlate& plate = m_scene->scene().plate();
+            const bool cut = plate.modelOnPlate() && plate.raftMerged;
+            for (auto& mesh : rafts) {
+                core::SliceObject so;
+                so.mesh = std::move(mesh);
+                so.role = cut ? core::SliceObject::Role::Raft : core::SliceObject::Role::Support;
+                in.objects.push_back(std::move(so));
+            }
+            in.raftGapMm = cut ? plate.raftGap : 0.0;
         }
     }
     return in;
@@ -442,7 +482,7 @@ SliceController::Fingerprint SliceController::fingerprint() const
     }
     const core::SupportPlate& plate = m_scene->scene().plate();
     f.numbers.insert(f.numbers.end(), {double(plate.raft), double(plate.raftMerged), plate.raftThickness,
-                                       plate.raftMargin, plate.raftChamfer, plate.lift});
+                                       plate.raftMargin, plate.raftChamfer, plate.lift, plate.raftGap});
     f.numbers.insert(f.numbers.end(), {double(in.resolutionX), double(in.resolutionY), in.screenWidthMm,
                                        in.screenDepthMm, in.layerHeightMm, double(in.antiAliasing)});
     // Size compensation; the bottom layer count only matters with an elephant foot compensation.
@@ -482,7 +522,7 @@ void SliceController::updateStats()
     }
     // As the printer will run it (unsupported options, the profile's and its file format's, take their replacement).
     const core::ResinProfile resin =
-        core::printerAdjusted(m_resins->effective(), core::formats::effectivePrinter(m_printers->current()));
+        core::printerAdjusted(plateResin(), core::formats::effectivePrinter(m_printers->current()));
     const core::PrintStats s = core::computeStats(resin, m_areas, m_result->layerHeightMm);
     m_elapsed = core::elapsedSeconds(resin, int(m_areas.size()));
     m_stats = {{QStringLiteral("layers"), s.layers},
@@ -519,9 +559,10 @@ void SliceController::startSlice()
     // Drop retired jobs that have ended (joining them is instant).
     std::erase_if(m_retired, [](const std::shared_ptr<Job>& j) { return j->done.load(); });
     stopJob();
-    if (m_scene->scene().objects().empty()) {
+    if (!m_scene->scene().anyShown()) {
         m_heldFingerprint = fingerprint();
-        m_message = tr("Nothing to slice: the plate is empty.");
+        m_message = m_scene->scene().objects().empty() ? tr("Nothing to slice: the plate is empty.")
+                                                       : tr("Nothing to slice: all models are hidden.");
         emit stateChanged();
         emit sliceFinished(false);
         return;
@@ -602,9 +643,8 @@ void SliceController::setResult(std::shared_ptr<const core::SliceResult> result,
         m_retiredDetects.push_back(std::move(m_detect));
         m_detect.reset();
     }
-    m_islands = std::move(islands);
-    m_islandMinPixels = minPixels;
     m_result = result;
+    setIslands(std::move(islands), minPixels);
     m_resultFingerprint = fp;
     m_message.clear();
     m_exportMessage.clear();
@@ -640,6 +680,59 @@ void SliceController::cancel()
     m_message = tr("Slicing cancelled.");
     emit stateChanged();
     emit sliceFinished(false);
+}
+
+void SliceController::setIslands(std::vector<core::Island> islands, int minPixels)
+{
+    m_islands = std::move(islands);
+    m_islandMinPixels = minPixels;
+    m_islandModel.reset(m_islands, m_result ? m_result->layerHeightMm : 0.0);
+    m_islandLayers.clear();
+    for (const auto& i : m_islands) {
+        if (m_islandLayers.isEmpty() || m_islandLayers.back() != i.layer) {
+            m_islandLayers.push_back(i.layer); // sorted by layer
+        }
+    }
+    emit islandsChanged();
+    if (m_pickedIsland != -1) {
+        m_pickedIsland = -1;
+        emit pickedIslandChanged();
+    }
+}
+
+void SliceController::pickIsland(int index)
+{
+    if (!m_result || index < 0 || index >= int(m_islands.size())) {
+        return;
+    }
+    if (index != m_pickedIsland) {
+        m_pickedIsland = index;
+        emit pickedIslandChanged();
+    }
+    setPreviewActive(true);
+    setCurrentLayer(m_islands[std::size_t(index)].layer);
+    emit islandPicked(index);
+}
+
+void SliceController::stepIsland(int direction)
+{
+    const int n = int(m_islands.size());
+    if (n == 0 || direction == 0) {
+        return;
+    }
+    int next;
+    if (m_pickedIsland >= 0) {
+        next = std::clamp(m_pickedIsland + (direction > 0 ? 1 : -1), 0, n - 1);
+    } else if (direction > 0) {
+        const auto it = std::find_if(m_islands.begin(), m_islands.end(),
+                                     [&](const core::Island& i) { return i.layer >= m_currentLayer; });
+        next = it == m_islands.end() ? n - 1 : int(it - m_islands.begin());
+    } else {
+        const auto it = std::find_if(m_islands.rbegin(), m_islands.rend(),
+                                     [&](const core::Island& i) { return i.layer < m_currentLayer; });
+        next = it == m_islands.rend() ? 0 : int(m_islands.rend() - it) - 1;
+    }
+    pickIsland(next);
 }
 
 void SliceController::setPreviewActive(bool on)
@@ -700,13 +793,33 @@ bool SliceController::outputExperimental() const
     return f && f->experimental;
 }
 
-QString SliceController::suggestedFileName() const
+QString SliceController::fileNameFor(const core::Plate& plate) const
 {
     QString base = QStringLiteral("print");
-    if (m_scene && !m_scene->scene().objects().empty()) {
-        base = QFileInfo(QString::fromStdString(m_scene->scene().objects().front().name)).completeBaseName();
+    const auto first = std::find_if(plate.objects.begin(), plate.objects.end(),
+                                    [](const core::SceneObject& o) { return !o.hidden; });
+    if (first != plate.objects.end()) {
+        base = QFileInfo(QString::fromStdString(first->name)).completeBaseName();
+    }
+    if (m_scene && m_scene->scene().plates().size() > 1) {
+        QString name = QString::fromStdString(plate.name);
+        static const QString kNotAllowed = QStringLiteral("/\\:*?\"<>|");
+        for (QChar& c : name) {
+            if (kNotAllowed.contains(c) || c.unicode() < 32) {
+                c = QLatin1Char('_');
+            }
+        }
+        base += QLatin1Char('_') + name.trimmed();
     }
     return base + QLatin1Char('.') + outputExtension();
+}
+
+QString SliceController::suggestedFileName() const
+{
+    if (!m_scene) {
+        return QStringLiteral("print.") + outputExtension();
+    }
+    return fileNameFor(m_scene->scene().plates()[std::size_t(std::max(0, m_scene->scene().activePlateIndex()))]);
 }
 
 QString SliceController::exportBlocker() const
@@ -758,7 +871,7 @@ void SliceController::startExport(const QString& path, bool forUvtools)
     core::formats::ExportRequest in;
     in.softwareVersion = QCoreApplication::applicationVersion().toStdString();
     in.version = core::formats::versionFor(*format, m_printers->current());
-    in.resin = m_resins->effective();
+    in.resin = plateResin();
     in.printer = m_printers->current();
     in.stats = core::computeStats(core::printerAdjusted(in.resin, core::formats::effectivePrinter(in.printer)), m_areas,
                                   m_result->layerHeightMm);
@@ -823,7 +936,7 @@ void SliceController::finishExport(ExportJob* job, const QString& error, qint64 
            : (error == QLatin1String("cancelled") ? tr("Export cancelled.") : error);
     m_exportProgress = ok ? 1.0 : 0.0;
     if (ok && m_result) {
-        m_lastWrite = LastWrite{m_result, m_resins->effective(), m_printers->current(), path};
+        m_lastWrite = LastWrite{m_result, plateResin(), m_printers->current(), path};
     }
     const bool forUvtools = m_exportForUvtools;
     m_exportForUvtools = false;
@@ -840,7 +953,7 @@ void SliceController::finishExport(ExportJob* job, const QString& error, qint64 
 bool SliceController::lastWriteIsCurrent() const
 {
     return m_lastWrite && m_result && m_lastWrite->result.lock() == m_result &&
-           m_lastWrite->resin == m_resins->effective() && m_lastWrite->printer == m_printers->current() &&
+           m_lastWrite->resin == plateResin() && m_lastWrite->printer == m_printers->current() &&
            QFileInfo::exists(m_lastWrite->path);
 }
 
@@ -944,4 +1057,268 @@ void SliceController::cancelExport()
     m_exportError = false;
     emit exportChanged();
     emit exportFinished(false, {});
+}
+
+// ---------------------------------------------------------------------------------------------
+// Own lift and speed per plate (add-multiple-plates)
+
+core::ResinProfile SliceController::plateResin() const
+{
+    core::ResinProfile resin = m_resins ? m_resins->effective() : core::genericMono4KResin();
+    if (m_scene && m_scene->scene().plateMotion()) {
+        resin = core::withMotion(std::move(resin), *m_scene->scene().plateMotion());
+    }
+    return resin;
+}
+
+bool SliceController::ownMotion() const
+{
+    return m_scene && m_scene->scene().plateMotion().has_value();
+}
+
+QVariantMap SliceController::motionValues() const
+{
+    QVariantMap out;
+    const core::PlateMotion m = core::motionOf(plateResin());
+    const auto keys = core::plateMotionKeys();
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        out.insert(QLatin1String(keys[i]), m.values[i]);
+    }
+    return out;
+}
+
+QStringList SliceController::motionKeys() const
+{
+    QStringList out;
+    for (const char* k : core::plateMotionKeys()) {
+        out.push_back(QLatin1String(k));
+    }
+    return out;
+}
+
+void SliceController::setOwnMotion(bool on)
+{
+    if (!m_scene || on == ownMotion()) {
+        return;
+    }
+    m_scene->scene().setPlateMotion(on ? std::optional(core::motionOf(plateResin())) : std::nullopt);
+    m_scene->plateSettingsEdited();
+}
+
+bool SliceController::setMotionField(const QString& key, double value)
+{
+    if (!m_scene || !ownMotion()) {
+        return false;
+    }
+    const auto keys = core::plateMotionKeys();
+    const core::ResinNumberField* f = core::findResinNumberField(key.toStdString());
+    if (!f || value < f->min || value > f->max) {
+        emit motionChanged(); // the field shows the stored value again
+        return false;
+    }
+    core::PlateMotion m = *m_scene->scene().plateMotion();
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (key == QLatin1String(keys[i])) {
+            if (m.values[i] == value) {
+                return true;
+            }
+            m.values[i] = value;
+            m_scene->scene().setPlateMotion(m);
+            m_scene->plateSettingsEdited();
+            return true;
+        }
+    }
+    return false;
+}
+
+void SliceController::resetMotionField(const QString& key)
+{
+    if (!m_resins) {
+        return;
+    }
+    if (const core::ResinNumberField* f = core::findResinNumberField(key.toStdString())) {
+        setMotionField(key, f->get(m_resins->effective()));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Export all plates (add-multiple-plates)
+
+QStringList SliceController::exportAllFiles() const
+{
+    QStringList out;
+    if (!m_scene) {
+        return out;
+    }
+    for (const core::Plate& p : m_scene->scene().plates()) {
+        if (std::any_of(p.objects.begin(), p.objects.end(), [](const core::SceneObject& o) { return !o.hidden; })) {
+            out.push_back(fileNameFor(p));
+        }
+    }
+    return out;
+}
+
+QStringList SliceController::exportAllConflicts(const QUrl& folder) const
+{
+    const QDir dir(folder.isLocalFile() ? folder.toLocalFile() : folder.toString());
+    QStringList out;
+    for (const QString& f : exportAllFiles()) {
+        if (dir.exists(f)) {
+            out.push_back(f);
+        }
+    }
+    return out;
+}
+
+QString SliceController::exportAllText() const
+{
+    if (!m_all || !m_scene || m_all->current >= m_all->queue.size()) {
+        return {};
+    }
+    const core::Plate* p = m_scene->scene().findPlate(m_all->queue[m_all->current]);
+    return tr("Plate %1 of %2: %3 — %4")
+        .arg(m_all->current + 1)
+        .arg(m_all->queue.size())
+        .arg(p ? QString::fromStdString(p->name) : QString())
+        .arg(m_all->writing ? tr("writing") : tr("slicing"));
+}
+
+void SliceController::exportAllPlates(const QUrl& folder)
+{
+    if (m_all || m_export || !m_scene) {
+        return;
+    }
+    const QString blocker = exportBlocker();
+    const core::formats::FormatInfo* format = core::formats::findFormat(outputExtension().toStdString());
+    if (!format) {
+        m_exportMessage = blocker;
+        m_exportError = true;
+        emit exportChanged();
+        return;
+    }
+    ExportAll all;
+    all.folder = folder.isLocalFile() ? folder.toLocalFile() : folder.toString();
+    all.original = m_scene->scene().activePlateId();
+    m_allReport.clear();
+    for (const core::Plate& p : m_scene->scene().plates()) {
+        if (std::any_of(p.objects.begin(), p.objects.end(), [](const core::SceneObject& o) { return !o.hidden; })) {
+            all.queue.push_back(p.id);
+        } else {
+            m_allReport.push_back(QVariantMap{{QStringLiteral("plate"), QString::fromStdString(p.name)},
+                                              {QStringLiteral("ok"), true},
+                                              {QStringLiteral("skipped"), true},
+                                              {QStringLiteral("warnings"), QStringList{}}});
+        }
+    }
+    if (all.queue.empty()) {
+        m_exportMessage = tr("Nothing to export: every plate is empty.");
+        m_exportError = true;
+        emit exportChanged();
+        return;
+    }
+    m_all = std::move(all);
+    m_autoTimer.stop();
+    m_exportMessage.clear();
+    m_exportError = false;
+    emit exportAllChanged();
+    stepExportAll();
+}
+
+void SliceController::stepExportAll()
+{
+    if (!m_all) {
+        return;
+    }
+    if (m_all->current >= m_all->queue.size()) {
+        finishExportAll(false);
+        return;
+    }
+    const core::PlateId id = m_all->queue[m_all->current];
+    m_all->writing = false;
+    m_all->warnings.clear();
+    m_scene->setActivePlate(m_scene->scene().state().indexOf(id));
+    emit exportAllChanged();
+    // A current result of this plate (e.g. the active plate sliced before) is written without slicing again.
+    if (m_result && !busy() && fingerprint() == m_resultFingerprint) {
+        onAllSliced(true);
+        return;
+    }
+    startSlice();
+}
+
+void SliceController::onAllSliced(bool ok)
+{
+    if (!m_all || m_all->writing) {
+        return;
+    }
+    if (!ok || !m_result) {
+        reportPlate(false, {}, m_message.isEmpty() ? tr("Slicing failed.") : m_message);
+        ++m_all->current;
+        QMetaObject::invokeMethod(this, &SliceController::stepExportAll, Qt::QueuedConnection);
+        return;
+    }
+    m_all->warnings = exportWarnings();
+    m_all->writing = true;
+    emit exportAllChanged();
+    const core::Plate* p = m_scene->scene().findPlate(m_all->queue[m_all->current]);
+    startExport(QDir(m_all->folder).filePath(p ? fileNameFor(*p) : suggestedFileName()), false);
+}
+
+void SliceController::onAllWritten(bool ok, const QString& path)
+{
+    if (!m_all || !m_all->writing) {
+        return;
+    }
+    reportPlate(ok, path, ok ? QString() : m_exportMessage);
+    ++m_all->current;
+    QMetaObject::invokeMethod(this, &SliceController::stepExportAll, Qt::QueuedConnection);
+}
+
+void SliceController::reportPlate(bool ok, const QString& file, const QString& message)
+{
+    const core::Plate* p = m_scene->scene().findPlate(m_all->queue[m_all->current]);
+    m_allReport.push_back(QVariantMap{{QStringLiteral("plate"), p ? QString::fromStdString(p->name) : QString()},
+                                      {QStringLiteral("ok"), ok},
+                                      {QStringLiteral("file"), QFileInfo(file).fileName()},
+                                      {QStringLiteral("sizeMb"), ok ? double(QFileInfo(file).size()) / 1e6 : 0.0},
+                                      {QStringLiteral("skipped"), false},
+                                      {QStringLiteral("message"), message},
+                                      {QStringLiteral("warnings"), m_all->warnings}});
+}
+
+void SliceController::cancelExportAll()
+{
+    if (!m_all) {
+        return;
+    }
+    if (m_all->writing) {
+        m_all->writing = false; // the cancelled write is no plate result
+        cancelExport();         // QSaveFile: the file being written is not left behind
+    } else {
+        stopJob();
+        m_progressTimer.stop();
+        emit stateChanged();
+    }
+    finishExportAll(true);
+}
+
+void SliceController::finishExportAll(bool cancelled)
+{
+    if (!m_all) {
+        return;
+    }
+    const core::PlateId original = m_all->original;
+    const int written = int(std::count_if(m_allReport.begin(), m_allReport.end(), [](const QVariant& v) {
+        const QVariantMap m = v.toMap();
+        return m.value(QStringLiteral("ok")).toBool() && !m.value(QStringLiteral("skipped")).toBool();
+    }));
+    m_all.reset();
+    m_scene->setActivePlate(m_scene->scene().state().indexOf(original));
+    m_exportMessage = cancelled ? tr("Export all cancelled: %n file(s) written.", "", written)
+                                : tr("Exported %n plate(s).", "", written);
+    m_exportError = false;
+    emit exportChanged();
+    emit exportAllChanged();
+    emit exportAllFinished(cancelled);
+    scheduleAuto();
 }

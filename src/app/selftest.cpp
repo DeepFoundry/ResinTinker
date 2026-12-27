@@ -1,6 +1,7 @@
 #include "selftest.h"
 
 #include "homecontroller.h"
+#include "layerpreviewitem.h"
 
 #include "preferences.h"
 #include "printercontroller.h"
@@ -12,6 +13,8 @@
 #include "scenecontroller.h"
 #include "slicecontroller.h"
 #include "transformcontroller.h"
+
+#include "resintinker/core/hull.hpp"
 #include "viewportitem.h"
 #include "resintinker/core/printstats.hpp"
 
@@ -142,8 +145,10 @@ void runTransformSelfTest(QQuickWindow* window, ViewportItem* viewport, Transfor
             c->near(t->posX(), 20, QStringLiteral("posX after move"));
             c->near(t->worldBounds().center().x, 20, QStringLiteral("world center X after move"));
 
+            c->near(t->rotationStep(), 45, QStringLiteral("default rotation step 45"));
             t->rotateStep(0, +1);
-            c->near(t->rotX(), 90, QStringLiteral("rotX after +90"));
+            t->rotateStep(0, +1);
+            c->near(t->rotX(), 90, QStringLiteral("rotX after +45 twice"));
             c->near(t->worldBounds().min.z, 0, QStringLiteral("min Z after rotation (keep on plate)"));
             c->near(t->worldBounds().center().x, 20, QStringLiteral("world center X after rotation"));
 
@@ -431,7 +436,7 @@ void runSceneSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneControl
         t->rotateStep(0, +1);
         scene->selectObject((*ids)[1], Qt::NoModifier);
         c->near(t->rotX(), 0, QStringLiteral("model B keeps its own rotation"));
-        c->near(scene->scene().find((*ids)[0])->placement.rotationDeg.x, 90,
+        c->near(scene->scene().find((*ids)[0])->placement.rotationDeg.x, 45,
                 QStringLiteral("model A rotated"));
         scene->selectObject((*ids)[0], Qt::ControlModifier);
         c->expect(t->hint() == QLatin1String("Select a single model"),
@@ -1741,7 +1746,11 @@ void runProjectSelfTest(QQuickWindow* window, SceneController* scene, ResinContr
                 c->expect(ok, QStringLiteral("bundle saved: %1").arg(project->message()));
                 c->expect(QFileInfo(bundle).size() > 100000,
                           QStringLiteral("bundle holds the model (%1 bytes)").arg(QFileInfo(bundle).size()));
-                c->expect(project->filePath() == projectA, QStringLiteral("bundle keeps the project's file"));
+                c->expect(QFileInfo(project->filePath()) == QFileInfo(bundle),
+                          QStringLiteral("the bundle becomes the project's file (%1)").arg(project->filePath()));
+                c->expect(!project->modified(), QStringLiteral("not modified after saving the bundle"));
+                c->expect(!scene->scene().objects().empty() && scene->scene().objects()[0].source->embedded(),
+                          QStringLiteral("the model is embedded after saving the bundle"));
             });
     });
     // 4. Reopen: placement and resin edits restored.
@@ -2052,6 +2061,20 @@ void runSupportSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneContr
         supports->setModelOnly(true);
         clickUp(0.6, 0.3);
         c->expect(supports->supportCount() == 4, QStringLiteral("model only: placed through the support"));
+        // 0.2 mm from the first support: Avoid crossing moves the trunk aside (or flags it without room).
+        c->expect(supports->message().contains(QStringLiteral("moved")) ||
+                      supports->message().contains(QStringLiteral("crosses")),
+                  QStringLiteral("Avoid crossing reacts: %1").arg(supports->message()));
+        if (auto* prefs = Preferences::instance()) {
+            scene->undo();
+            prefs->setSupportAvoidCrossing(false);
+            clickUp(0.6, 0.3);
+            const auto& placedObj = scene->scene().objects()[0];
+            c->expect(supports->supportCount() == 4 && supports->message().isEmpty() &&
+                          !placedObj.supports->supports.back().trunkTop,
+                      QStringLiteral("Avoid crossing off: placed straight (%1)").arg(supports->message()));
+            prefs->setSupportAvoidCrossing(true);
+        }
         supports->setModelOnly(false);
         supports->clearSelection();
         // Bridge between two points.
@@ -2330,8 +2353,15 @@ void runViewSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneControll
                   QStringLiteral("defaults at start"));
         auto* block = window->findChild<QQuickItem*>(QStringLiteral("viewBlock"));
         c->expect(block && block->isVisible(), QStringLiteral("View block shown"));
-        c->expect(window->findChild<QQuickItem*>(QStringLiteral("plateRow")) != nullptr,
-                  QStringLiteral("Plates block with the plate row"));
+        // The plate rows are Repeater delegates: search the item tree.
+        std::function<bool(QQuickItem*)> hasRow = [&](QQuickItem* it) {
+            if (it->objectName() == QLatin1String("plateRow")) {
+                return true;
+            }
+            const auto children = it->childItems();
+            return std::any_of(children.begin(), children.end(), hasRow);
+        };
+        c->expect(hasRow(window->contentItem()), QStringLiteral("Plates block with the plate row"));
         window->setProperty("mode", QStringLiteral("supports"));
         waitFor([=] { return !supports->preparing(); }, 20000, QStringLiteral("BVH prepared"));
     });
@@ -2461,6 +2491,81 @@ void runViewSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneControll
         }
         prefs->setViewOpacity(0.35);
         prefs->setViewCollapsed(false);
+        later(300);
+    });
+    // Camera block: Mouse off keeps the camera still under drags and double-clicks, a click with a jittery cursor
+    // still places a support, the wheel still zooms; the switches persist.
+    auto sendMouse = [=](QEvent::Type type, QPointF pos, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        const QPointF scenePos = viewport->mapToScene(pos);
+        QMouseEvent e(type, scenePos, window->mapToGlobal(scenePos), button, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &e);
+    };
+    auto camBefore = std::make_shared<QVariantMap>();
+    auto countBefore = std::make_shared<int>(0);
+    steps->push_back([=] {
+        c->expect((*findItem)(window->contentItem(), QStringLiteral("cameraBlock")) != nullptr &&
+                      (*findItem)(window->contentItem(), QStringLiteral("spaceMouseStatus")) != nullptr &&
+                      (*findItem)(window->contentItem(), QStringLiteral("mouseCamera")) != nullptr,
+                  QStringLiteral("Camera block with the switches and the SpaceMouse status"));
+        window->setProperty("mode", QStringLiteral("supports"));
+        supports->clearSelection();
+        prefs->setMouseCamera(false);
+        *camBefore = viewport->cameraState();
+        // Drags with each button over empty space.
+        const QPointF a(viewport->width() * 0.1, viewport->height() * 0.15);
+        for (const Qt::MouseButton b : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton}) {
+            sendMouse(QEvent::MouseButtonPress, a, b, b);
+            for (int k = 1; k <= 5; ++k) {
+                sendMouse(QEvent::MouseMove, a + QPointF(30.0 * k, 12.0 * k), Qt::NoButton, b);
+            }
+            sendMouse(QEvent::MouseButtonRelease, a + QPointF(150, 60), b, Qt::NoButton);
+        }
+        doubleClickAt(window, viewport, mid);
+        later(400);
+    });
+    steps->push_back([=] {
+        c->expect(viewport->cameraState() == *camBefore,
+                  QStringLiteral("Mouse off: drags and double-clicks leave the camera"));
+        // A click on the model with the cursor moving 8 px between press and release still selects it.
+        window->setProperty("mode", QStringLiteral("transform"));
+        scene->clearSelection();
+        *countBefore = scene->selectionCount();
+        sendMouse(QEvent::MouseButtonPress, mid, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseMove, mid + QPointF(5, 3), Qt::NoButton, Qt::LeftButton);
+        sendMouse(QEvent::MouseButtonRelease, mid + QPointF(8, 3), Qt::LeftButton, Qt::NoButton);
+        later(300);
+    });
+    steps->push_back([=] {
+        c->expect(scene->selectionCount() == *countBefore + 1 && viewport->cameraState() == *camBefore,
+                  QStringLiteral("Mouse off: a jittery click selects, the camera stays (%1 → %2)")
+                      .arg(*countBefore)
+                      .arg(scene->selectionCount()));
+        QWheelEvent wheel(viewport->mapToScene(mid), viewport->mapToGlobal(mid), QPoint(), QPoint(0, 120),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &wheel);
+        later(500);
+    });
+    steps->push_back([=] {
+        c->expect(viewport->cameraState() != *camBefore, QStringLiteral("Mouse off: the wheel still zooms"));
+        prefs->setMouseCamera(true);
+        *camBefore = viewport->cameraState();
+        const QPointF a(viewport->width() * 0.1, viewport->height() * 0.15);
+        sendMouse(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+        for (int k = 1; k <= 5; ++k) {
+            sendMouse(QEvent::MouseMove, a + QPointF(30.0 * k, 12.0 * k), Qt::NoButton, Qt::LeftButton);
+        }
+        sendMouse(QEvent::MouseButtonRelease, a + QPointF(150, 60), Qt::LeftButton, Qt::NoButton);
+        later(300);
+    });
+    steps->push_back([=] {
+        c->expect(viewport->cameraState() != *camBefore, QStringLiteral("Mouse on: a drag turns the view"));
+        prefs->setSpaceMouseCamera(false);
+        prefs->setMouseCamera(false);
+        prefs->sync();
+        const auto stored = resintinker::settings::SettingsStore(prefs->fileName()).loadView();
+        c->expect(!stored.mouseCamera && !stored.spaceMouseCamera, QStringLiteral("camera switches persisted"));
+        prefs->setSpaceMouseCamera(true);
+        prefs->setMouseCamera(true);
         later(300);
     });
     (*next)();
@@ -4603,8 +4708,176 @@ void runExportChecksSelfTest(QQuickWindow* window, ViewportItem* viewport, Scene
     });
     steps->push_back([=] {
         c->expect(slicing->jobsStarted() == *jobs, QStringLiteral("minimum size change does not slice again"));
+        c->expect(slicing->islandModel()->count() == int(slicing->islands().size()),
+                  QStringLiteral("island list follows the minimum size (%1 of %2)")
+                      .arg(slicing->islandModel()->count())
+                      .arg(slicing->islands().size()));
         prefs->setViewIslandMinPixels(2);
         waitFor([=] { return slicing->islandMinPixels() == 2; }, 20000, QStringLiteral("minimum size restored"));
+    });
+    // The island list: a click on an island shows its layer in the Layers preview, centred, with a ring.
+    auto preview = [=] { return qobject_cast<LayerPreviewItem*>(item(QStringLiteral("layerPreview"))); };
+    auto pickClock = std::make_shared<QElapsedTimer>();
+    steps->push_back([=] {
+        c->expect(slicing->islandModel()->count() == int(slicing->islands().size()) && slicing->islandModel()->count() > 0,
+                  QStringLiteral("island list has every island (%1)").arg(slicing->islandModel()->count()));
+        c->expect(slicing->pickedIsland() == -1, QStringLiteral("no island picked after a new list"));
+        auto* expander = item(QStringLiteral("islandsExpander"));
+        c->expect(expander && expander->isVisible(), QStringLiteral("islands row has an expander"));
+        if (expander) {
+            click(expander);
+        }
+        later(300);
+    });
+    steps->push_back([=] {
+        auto* view = item(QStringLiteral("islandListView"));
+        c->expect(view && view->isVisible(), QStringLiteral("island list expanded"));
+        QQuickItem* first = nullptr;
+        if (view) {
+            QMetaObject::invokeMethod(view, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, first), Q_ARG(int, 0));
+        }
+        c->expect(first != nullptr, QStringLiteral("first island in the list"));
+        pickClock->start();
+        if (first) {
+            click(first);
+        }
+        later(300);
+    });
+    steps->push_back([=] {
+        const auto& found = slicing->islands();
+        if (found.empty()) {
+            later(0);
+            return;
+        }
+        const auto& isl = found.front();
+        qInfo("self-test-export-checks: island picked -> layer shown in %.1f ms (incl. the 300 ms wait), decode %.2f ms",
+              double(pickClock->nsecsElapsed()) / 1e6, preview() ? preview()->lastDecodeMs() : -1.0);
+        c->expect(window->property("mode").toString() == QStringLiteral("slice"), QStringLiteral("still in Slice"));
+        c->expect(slicing->previewActive(), QStringLiteral("island click opens the Layers preview"));
+        c->expect(slicing->pickedIsland() == 0, QStringLiteral("first island picked (%1)").arg(slicing->pickedIsland()));
+        c->expect(slicing->currentLayer() == isl.layer,
+                  QStringLiteral("preview at the island layer (%1 vs %2)").arg(slicing->currentLayer()).arg(isl.layer));
+        LayerPreviewItem* p = preview();
+        c->expect(p && p->isVisible(), QStringLiteral("preview shown"));
+        if (!p) {
+            later(0);
+            return;
+        }
+        const QPointF at = p->itemPos(isl.center.x, isl.center.y);
+        const QPointF mid(p->width() / 2, p->height() / 2);
+        c->expect(QLineF(at, mid).length() < 2.0,
+                  QStringLiteral("island centred (%1, %2 vs %3, %4)").arg(at.x()).arg(at.y()).arg(mid.x()).arg(mid.y()));
+        c->expect(p->zoom() >= LayerPreviewItem::kIslandZoom - 1e-9, QStringLiteral("zoomed in (%1)").arg(p->zoom()));
+        c->expect(p->ringCount() >= 1, QStringLiteral("ring on the island layer (%1)").arg(p->ringCount()));
+        // The picked ring by pixels: yellow, at its radius to the right of the island.
+        const double pxPerMm = p->imageRect().width() / p->plateWidthMm();
+        const double radius = std::max(LayerPreviewItem::kMinRingPx, std::sqrt(isl.areaMm2 / M_PI) * pxPerMm + 6.0) + 3.0;
+        const QImage shot = window->grabWindow();
+        const double dpr = shot.devicePixelRatio();
+        bool yellow = false;
+        for (int dx = -2; dx <= 2 && !yellow; ++dx) {
+            const QPointF q = p->mapToScene(at + QPointF(radius + dx, 0)) * dpr;
+            const QColor col = shot.pixelColor(int(q.x()), int(q.y()));
+            yellow = col.red() > 180 && col.green() > 140 && col.blue() < 120;
+        }
+        c->expect(yellow, QStringLiteral("picked ring drawn around the island"));
+        auto* ticks = item(QStringLiteral("previewIslandTicks"));
+        c->expect(ticks && ticks->isVisible() && ticks->property("tickCount").toInt() == slicing->islandLayers().size(),
+                  QStringLiteral("slider ticks at the island layers (%1 vs %2)")
+                      .arg(ticks ? ticks->property("tickCount").toInt() : -1)
+                      .arg(slicing->islandLayers().size()));
+        // One layer up: no ring for this island (only islands starting there).
+        int above = 0;
+        for (const auto& i : found) {
+            above += i.layer == isl.layer + 1 ? 1 : 0;
+        }
+        slicing->setCurrentLayer(isl.layer + 1);
+        c->expect(p->ringCount() == above, QStringLiteral("rings one layer up: %1 (expected %2)").arg(p->ringCount()).arg(above));
+        slicing->setCurrentLayer(isl.layer);
+        // ▶ and the ] key step through the list.
+        if (auto* nextButton = item(QStringLiteral("islandNext"))) {
+            click(nextButton);
+        }
+        const int n = int(found.size());
+        c->expect(slicing->pickedIsland() == std::min(1, n - 1),
+                  QStringLiteral("▶ picks the next island (%1)").arg(slicing->pickedIsland()));
+        p->forceActiveFocus();
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_BracketLeft, Qt::NoModifier, QStringLiteral("["));
+        QCoreApplication::sendEvent(p, &key);
+        c->expect(slicing->pickedIsland() == 0, QStringLiteral("[ picks the previous island (%1)").arg(slicing->pickedIsland()));
+        c->expect(slicing->currentLayer() == isl.layer, QStringLiteral("[ shows its layer"));
+        later(100);
+    });
+    // The SpaceMouse pans and zooms the preview (no rotation), the 3D camera stays.
+    auto eyeBefore = std::make_shared<QVector3D>();
+    auto rectBefore = std::make_shared<QRectF>();
+    auto zoomBefore = std::make_shared<double>(0);
+    auto sm = [=](float tx, float tz, float rz) {
+        resintinker::input::SpaceMouseState st;
+        st.tx = tx;
+        st.tz = tz;
+        st.rz = rz;
+        viewport->simulateSpaceMouse(st);
+    };
+    steps->push_back([=] {
+        const auto e = viewport->camera().eye();
+        *eyeBefore = QVector3D(float(e.x), float(e.y), float(e.z));
+        if (preview()) {
+            *rectBefore = preview()->imageRect();
+            *zoomBefore = preview()->zoom();
+        }
+        sm(0.6f, 0, 0); // slide right
+        later(400);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        LayerPreviewItem* p = preview();
+        if (p) {
+            c->expect(p->imageRect().x() > rectBefore->x() + 20,
+                      QStringLiteral("SpaceMouse slide pans the layer (%1 -> %2)").arg(rectBefore->x()).arg(p->imageRect().x()));
+            c->expect(std::abs(p->zoom() - *zoomBefore) < 1e-9, QStringLiteral("slide does not zoom"));
+            *rectBefore = p->imageRect();
+            *zoomBefore = p->zoom();
+        }
+        sm(0, 0.6f, 0); // push / pull
+        later(400);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        LayerPreviewItem* p = preview();
+        if (p) {
+            c->expect(std::abs(p->zoom() - *zoomBefore) > 0.05 * *zoomBefore,
+                      QStringLiteral("SpaceMouse push/pull zooms (%1 -> %2)").arg(*zoomBefore).arg(p->zoom()));
+            *rectBefore = p->imageRect();
+        }
+        sm(0, 0, 0.8f); // twist only
+        later(300);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        LayerPreviewItem* p = preview();
+        if (p) {
+            c->expect(p->imageRect() == *rectBefore, QStringLiteral("twist does not change the layer view"));
+        }
+        const auto e = viewport->camera().eye();
+        c->expect((QVector3D(float(e.x), float(e.y), float(e.z)) - *eyeBefore).length() < 1e-4f,
+                  QStringLiteral("3D camera unchanged while the preview is navigated"));
+        viewport->simulateSpaceMouseButton(0);
+        if (p) {
+            c->expect(std::abs(p->zoom() - 1.0) < 1e-9, QStringLiteral("first button fits the layer (%1)").arg(p->zoom()));
+            *rectBefore = p->imageRect();
+        }
+        prefs->setSpaceMouseCamera(false);
+        sm(0.6f, 0, 0);
+        later(300);
+    });
+    steps->push_back([=] {
+        sm(0, 0, 0);
+        if (LayerPreviewItem* p = preview()) {
+            c->expect(p->imageRect() == *rectBefore, QStringLiteral("SpaceMouse switched off: the layer view stays"));
+        }
+        prefs->setSpaceMouseCamera(true);
+        later(50);
     });
     // A click on the islands warning: Supports mode, the lowest island framed, islands shown at once.
     steps->push_back([=] {
@@ -4865,4 +5138,875 @@ void runHomeSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneControll
         later(300);
     });
     (*next)();
+}
+
+// ---------------------------------------------------------------------------------------------
+// --self-test-plates (add-multiple-plates)
+
+void runPlatesSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneController* scene,
+                       SliceController* slicing, ResinController* resins, ProjectController* project,
+                       const QString& screenshot)
+{
+    using resintinker::core::ObjectId;
+    Sequence seq;
+    auto c = seq.c;
+    auto steps = seq.steps;
+    auto next = seq.next;
+    const QString dir = QFileInfo(screenshot).absolutePath();
+    auto finish = [=] {
+        const bool saved = window->grabWindow().save(screenshot);
+        c->expect(saved, QStringLiteral("screenshot saved"));
+        const bool ok = c->failures.isEmpty();
+        qInfo("self-test-plates: %s, screenshot %s", ok ? "PASS" : "FAIL", qPrintable(screenshot));
+        for (const QString& f : c->failures) {
+            qWarning("self-test-plates:   %s", qPrintable(f));
+        }
+        QCoreApplication::exit(ok ? EXIT_SUCCESS : EXIT_FAILURE);
+    };
+    *next = [=] {
+        if (steps->empty()) {
+            finish();
+            return;
+        }
+        auto step = steps->front();
+        steps->erase(steps->begin());
+        step();
+    };
+    auto later = [=](int ms) { QTimer::singleShot(ms, window, [next] { (*next)(); }); };
+    auto waitFor = [=](std::function<bool()> cond, int timeoutMs, QString what) {
+        auto timer = std::make_shared<QElapsedTimer>();
+        timer->start();
+        auto poll = std::make_shared<std::function<void()>>();
+        *poll = [=] {
+            if (cond()) {
+                (*next)();
+            } else if (timer->elapsed() > waitMs(timeoutMs)) {
+                c->expect(false, what);
+                finish();
+            } else {
+                QTimer::singleShot(20, window, *poll);
+            }
+        };
+        (*poll)();
+    };
+    auto item = [=](const QString& name) -> QQuickItem* {
+        std::function<QQuickItem*(QQuickItem*)> find = [&](QQuickItem* it) -> QQuickItem* {
+            if (it->objectName() == name && it->isVisible()) {
+                return it;
+            }
+            for (QQuickItem* child : it->childItems()) {
+                if (QQuickItem* hit = find(child)) {
+                    return hit;
+                }
+            }
+            return nullptr;
+        };
+        return find(window->contentItem()->parentItem() ? window->contentItem()->parentItem() : window->contentItem());
+    };
+    // Dialogs and menus are popups (QObjects, not items): opened or not.
+    auto popup = [=](const QString& name) -> QObject* {
+        QObject* p = window->findChild<QObject*>(name);
+        return p && p->property("opened").toBool() ? p : nullptr;
+    };
+    auto mouse = [=](QQuickItem* it, bool doubleClick) {
+        scrollIntoView(it);
+        const QPointF p = it->mapToScene(QPointF(it->width() / 2, it->height() / 2));
+        auto send = [&](QEvent::Type type, Qt::MouseButtons buttons) {
+            QMouseEvent e(type, p, window->mapToGlobal(p), Qt::LeftButton, buttons, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &e);
+        };
+        send(QEvent::MouseButtonPress, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, Qt::NoButton);
+        if (doubleClick) {
+            send(QEvent::MouseButtonPress, Qt::LeftButton);
+            send(QEvent::MouseButtonDblClick, Qt::LeftButton);
+            send(QEvent::MouseButtonRelease, Qt::NoButton);
+        }
+    };
+    auto key = [=](int k, const QString& text = {}) {
+        QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, text);
+        QCoreApplication::sendEvent(window, &press);
+        QKeyEvent release(QEvent::KeyRelease, k, Qt::NoModifier, text);
+        QCoreApplication::sendEvent(window, &release);
+    };
+    auto plateName = [=](int i) {
+        const auto& plates = scene->scene().plates();
+        return i < int(plates.size()) ? QString::fromStdString(plates[std::size_t(i)].name) : QString();
+    };
+    auto ready = [=] {
+        return slicing->resultMatches(slicing->fingerprint()) && !slicing->busy() && slicing->islandMinPixels() >= 0;
+    };
+    auto uploads = std::make_shared<quint64>(0);
+    auto sphere = std::make_shared<ObjectId>(0);
+    auto handle = std::make_shared<ObjectId>(0);
+    auto handlePos = std::make_shared<resintinker::core::Vec2d>();
+    auto seconds = std::make_shared<double>(0);
+    auto ticks = std::make_shared<int>(0);
+    const QString exportDir = dir + QStringLiteral("/exportall");
+    const QString projectPath = dir + QStringLiteral("/plates.rtproj");
+
+    steps->push_back([=] {
+        waitFor([=] { return scene->scene().objects().size() == 1; }, 30000, QStringLiteral("sphere loaded"));
+    });
+    steps->push_back([=] {
+        scene->addFile(QUrl::fromLocalFile(dir + QStringLiteral("/handle.stl")));
+        waitFor([=] { return scene->scene().objects().size() == 2; }, 30000,
+                QStringLiteral("two models loaded"));
+    });
+    steps->push_back([=] {
+        *sphere = scene->scene().objects()[0].id;
+        *handle = scene->scene().objects()[1].id;
+        activateAndWait(window);
+        later(600); // the initial uploads are counted one frame late
+    });
+    // Add a plate with the panel button: empty, active, "Plate 2", hint shown.
+    steps->push_back([=] {
+        *uploads = viewport->vertexUploads();
+        c->expect(scene->plateCount() == 1 && plateName(0) == QStringLiteral("Plate 1"), QStringLiteral("one plate"));
+        QQuickItem* add = item(QStringLiteral("addPlate"));
+        c->expect(add != nullptr, QStringLiteral("add plate button"));
+        if (add) {
+            mouse(add, false);
+        }
+        later(100);
+    });
+    steps->push_back([=] {
+        c->expect(scene->plateCount() == 2 && scene->activePlate() == 1, QStringLiteral("Plate 2 added and active"));
+        c->expect(plateName(1) == QStringLiteral("Plate 2"), QStringLiteral("named Plate 2 (%1)").arg(plateName(1)));
+        c->expect(scene->scene().objects().empty(), QStringLiteral("Plate 2 empty"));
+        c->expect(item(QStringLiteral("emptyPlateHint")) != nullptr, QStringLiteral("empty plate hint"));
+        c->expect(viewport->property("hasModel").toBool() == false || scene->count() == 0,
+                  QStringLiteral("viewport shows the empty plate"));
+        scene->selectAll();
+        c->expect(scene->selectionCount() == 0, QStringLiteral("select all on the empty plate selects nothing"));
+        // Back to Plate 1 by a click on its row.
+        QQuickItem* row = item(QStringLiteral("plateRow"));
+        c->expect(row != nullptr, QStringLiteral("Plate 1 row"));
+        if (row) {
+            mouse(row, false);
+        }
+        later(400);
+    });
+    // Switching: only the active plate's models, no upload, time.
+    steps->push_back([=] {
+        c->expect(scene->activePlate() == 0 && scene->scene().objects().size() == 2,
+                  QStringLiteral("Plate 1 active again with its two models"));
+        scene->selectAll();
+        c->expect(scene->selectionCount() == 2, QStringLiteral("select all: two models"));
+        QElapsedTimer t;
+        t.start();
+        scene->setActivePlate(1);
+        scene->setActivePlate(0);
+        const double ms = double(t.nsecsElapsed()) / 2e6;
+        qInfo("self-test-plates: plate switch %.2f ms", ms);
+        c->timing(ms <= 100, QStringLiteral("switch within 100 ms (%1 ms)").arg(ms));
+        c->expect(scene->selectionCount() == 0, QStringLiteral("switching clears the selection"));
+        later(600);
+    });
+    steps->push_back([=] {
+        c->expect(viewport->vertexUploads() == *uploads,
+                  QStringLiteral("no vertex upload on switching (%1 → %2)").arg(*uploads).arg(viewport->vertexUploads()));
+        // Move the handle to Plate 2: keeps its position, Plate 1 stays active.
+        *handlePos = scene->scene().find(*handle)->placement.position;
+        scene->selectObject(*handle, Qt::NoModifier);
+        scene->moveToPlate(-1, 1); // row −1: the selection
+        c->expect(scene->activePlate() == 0 && scene->scene().objects().size() == 1,
+                  QStringLiteral("handle left Plate 1, Plate 1 still active"));
+        const auto* p2 = scene->scene().findPlate(scene->scene().plates()[1].id);
+        c->expect(p2 && p2->objects.size() == 1 && p2->objects[0].placement.position == *handlePos,
+                  QStringLiteral("handle on Plate 2 at the same position"));
+        // Undo on another plate switches back to the plate of the step.
+        scene->setActivePlate(1);
+        scene->undo();
+        c->expect(scene->activePlate() == 0 && scene->scene().objects().size() == 2,
+                  QStringLiteral("undo of the move: Plate 1 active with both models"));
+        scene->redo();
+        c->expect(scene->scene().plates()[1].objects.size() == 1, QStringLiteral("redo moves it again"));
+        later(100);
+    });
+    // Drag and drop: the sphere's row onto Plate 2's row moves it there (position kept, one undo step), onto +
+    // to a new plate; the active plate's own row takes no drop.
+    auto dragTo = [=](QQuickItem* from, QQuickItem* to) {
+        scrollIntoView(from);
+        const QPointF a = from->mapToScene(QPointF(from->width() / 3, from->height() / 2));
+        const QPointF b = to->mapToScene(QPointF(to->width() / 2, to->height() / 2));
+        // Through the platform path, with a hover move first, as a real mouse delivers it.
+        auto send = [&](QEvent::Type type, QPointF p, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+                window, p, window->mapToGlobal(p), buttons, button, type);
+        };
+        send(QEvent::MouseMove, a, Qt::NoButton, Qt::NoButton);
+        send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+        for (int k = 1; k <= 12; ++k) {
+            send(QEvent::MouseMove, a + (b - a) * (k / 12.0), Qt::NoButton, Qt::LeftButton);
+        }
+        send(QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+    };
+    auto spherePos = std::make_shared<resintinker::core::Vec2d>();
+    steps->push_back([=] {
+        scene->setActivePlate(0);
+        const auto* ball = scene->scene().find(*sphere);
+        c->expect(ball != nullptr, QStringLiteral("sphere on Plate 1 before the drag (active %1, %2 models)")
+                                       .arg(scene->activePlate()).arg(scene->scene().objects().size()));
+        if (!ball) {
+            finish();
+            return;
+        }
+        *spherePos = ball->placement.position;
+        QQuickItem* from = item(QStringLiteral("modelRow"));
+        QQuickItem* own = item(QStringLiteral("plateRow"));
+        QQuickItem* to = item(QStringLiteral("plateRow_1"));
+        c->expect(from && own && to, QStringLiteral("rows for the drag"));
+        if (from && own && to) {
+            dragTo(from, own);
+        }
+        later(100);
+    });
+    steps->push_back([=] {
+        c->expect(scene->scene().objects().size() == 1, QStringLiteral("drop on the active plate's row: no move"));
+        QQuickItem* from = item(QStringLiteral("modelRow"));
+        QQuickItem* to = item(QStringLiteral("plateRow_1"));
+        if (from && to) {
+            dragTo(from, to);
+        }
+        later(100);
+    });
+    steps->push_back([=] {
+        c->expect(scene->activePlate() == 0 && scene->scene().objects().empty(),
+                  QStringLiteral("dragged sphere left Plate 1"));
+        const auto& p2 = scene->scene().plates()[1].objects;
+        c->expect(p2.size() == 2 && p2.back().id == *sphere && p2.back().placement.position == *spherePos,
+                  QStringLiteral("sphere on Plate 2 at the same position"));
+        c->expect(item(QStringLiteral("modelDragProxy")) == nullptr, QStringLiteral("drag label hidden after the drop"));
+        scene->undo();
+        c->expect(scene->activePlate() == 0 && scene->scene().objects().size() == 1,
+                  QStringLiteral("one undo brings the dragged sphere back"));
+        later(100);
+    });
+    steps->push_back([=] {
+        QQuickItem* from = item(QStringLiteral("modelRow"));
+        QQuickItem* add = item(QStringLiteral("addPlate"));
+        c->expect(from && add, QStringLiteral("row and + for the drag"));
+        if (from && add) {
+            dragTo(from, add);
+        }
+        later(100);
+    });
+    steps->push_back([=] {
+        c->expect(scene->plateCount() == 3 && scene->scene().plates()[2].objects.size() == 1,
+                  QStringLiteral("drop on + moves the sphere to a new plate (%1 plates)").arg(scene->plateCount()));
+        scene->undo();
+        c->expect(scene->plateCount() == 2 && scene->activePlate() == 0 && scene->scene().objects().size() == 1,
+                  QStringLiteral("undo removes the new plate and brings the sphere back"));
+        later(100);
+    });
+    // A model of an inactive plate (the handle on Plate 2) dragged onto the active plate's row.
+    steps->push_back([=] {
+        QQuickItem* from = item(QStringLiteral("otherModelRow"));
+        QQuickItem* to = item(QStringLiteral("plateRow"));
+        c->expect(from && to, QStringLiteral("inactive plate's model row for the drag"));
+        if (from && to) {
+            dragTo(from, to);
+        }
+        later(100);
+    });
+    steps->push_back([=] {
+        c->expect(scene->activePlate() == 0 && scene->scene().find(*handle) != nullptr &&
+                      scene->scene().find(*handle)->placement.position == *handlePos,
+                  QStringLiteral("handle dragged from Plate 2 onto Plate 1 at the same position"));
+        c->expect(scene->scene().plates()[1].objects.empty(), QStringLiteral("Plate 2 empty after the drag"));
+        scene->undo();
+        c->expect(scene->scene().find(*handle) == nullptr && scene->scene().plates()[1].objects.size() == 1,
+                  QStringLiteral("undo puts the handle back on Plate 2"));
+        // Edge scrolling: enough plates to overflow the list, then hold a drag at its bottom edge.
+        for (int i = 0; i < 14; ++i) {
+            scene->addPlate();
+        }
+        scene->setActivePlate(0);
+        later(200);
+    });
+    auto scrollStart = std::make_shared<double>(0);
+    steps->push_back([=] {
+        QQuickItem* tree = item(QStringLiteral("plateTree"));
+        QQuickItem* from = item(QStringLiteral("modelRow"));
+        auto* flick = tree ? tree->property("contentItem").value<QQuickItem*>() : nullptr;
+        c->expect(tree && from && flick, QStringLiteral("plate tree for edge scrolling"));
+        if (!tree || !from || !flick) {
+            finish();
+            return;
+        }
+        flick->setProperty("contentY", 0);
+        *scrollStart = 0;
+        const QPointF a = from->mapToScene(QPointF(from->width() / 3, from->height() / 2));
+        const QPointF b = tree->mapToScene(QPointF(tree->width() / 2, tree->height() - 6));
+        auto send = [&](QEvent::Type type, QPointF p, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+                window, p, window->mapToGlobal(p), buttons, button, type);
+        };
+        send(QEvent::MouseMove, a, Qt::NoButton, Qt::NoButton);
+        send(QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+        for (int k = 1; k <= 12; ++k) {
+            send(QEvent::MouseMove, a + (b - a) * (k / 12.0), Qt::NoButton, Qt::LeftButton);
+        }
+        later(500);
+    });
+    steps->push_back([=] {
+        QQuickItem* tree = item(QStringLiteral("plateTree"));
+        auto* flick = tree->property("contentItem").value<QQuickItem*>();
+        const double y = flick->property("contentY").toDouble();
+        c->expect(y > *scrollStart + 50, QStringLiteral("the list scrolls while dragging at its edge (contentY %1)").arg(y));
+        const QPointF b = tree->mapToScene(QPointF(tree->width() / 2, tree->height() - 6));
+        QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+            window, b, window->mapToGlobal(b), Qt::NoButton, Qt::LeftButton, QEvent::MouseButtonRelease);
+        later(100);
+    });
+    steps->push_back([=] {
+        // Dropped on whichever plate row was under the cursor: undo it, then drop the extra plates.
+        if (scene->scene().objects().empty()) {
+            scene->undo();
+        }
+        c->expect(scene->scene().objects().size() == 1, QStringLiteral("sphere back on Plate 1 after the edge drag"));
+        while (scene->plateCount() > 2) {
+            scene->removePlate(scene->plateCount() - 1);
+        }
+        scene->setActivePlate(0);
+        later(100);
+    });
+    // Hide models with the eye button (reprinting part of a plate): not drawn or sliced, one undo step.
+    steps->push_back([=] {
+        *uploads = viewport->vertexUploads();
+        QQuickItem* eye = item(QStringLiteral("hideButton"));
+        c->expect(eye != nullptr, QStringLiteral("eye button on the model row"));
+        if (eye) {
+            QMetaObject::invokeMethod(eye, "clicked");
+        }
+        later(150);
+    });
+    steps->push_back([=] {
+        const auto* o = scene->scene().find(*sphere);
+        c->expect(o && o->hidden, QStringLiteral("eye hides the sphere"));
+        c->expect(scene->scene().selection().empty(), QStringLiteral("a hidden model leaves the selection"));
+        c->expect(!viewport->hasModel(), QStringLiteral("hidden model not drawn"));
+        c->expect(slicing->makeInput(false).objects.empty(), QStringLiteral("hidden model not sliced"));
+        c->expect(!scene->scene().anyShown(), QStringLiteral("all hidden: nothing to slice"));
+        QQuickItem* eye = item(QStringLiteral("hideButton"));
+        if (eye) {
+            QMetaObject::invokeMethod(eye, "clicked");
+        }
+        later(150);
+    });
+    steps->push_back([=] {
+        const auto* o = scene->scene().find(*sphere);
+        c->expect(o && !o->hidden && viewport->hasModel(), QStringLiteral("eye shows it again"));
+        c->expect(slicing->makeInput(false).objects.size() == 1, QStringLiteral("shown model sliced again"));
+        c->expect(viewport->vertexUploads() == *uploads,
+                  QStringLiteral("hide/show uploads nothing (%1)").arg(viewport->vertexUploads() - *uploads));
+        scene->undo();
+        c->expect(scene->scene().find(*sphere) && scene->scene().find(*sphere)->hidden,
+                  QStringLiteral("undo of show hides it"));
+        scene->undo();
+        c->expect(scene->scene().find(*sphere) && !scene->scene().find(*sphere)->hidden,
+                  QStringLiteral("undo of hide shows it"));
+        QQuickItem* eye = item(QStringLiteral("otherHideButton"));
+        c->expect(eye != nullptr, QStringLiteral("eye button on another plate's model"));
+        if (eye) {
+            QMetaObject::invokeMethod(eye, "clicked");
+        }
+        later(150);
+    });
+    steps->push_back([=] {
+        const auto& p2 = scene->scene().plates()[1].objects;
+        c->expect(scene->activePlate() == 0 && p2.size() == 1 && p2[0].hidden,
+                  QStringLiteral("eye hides a model of an inactive plate without switching"));
+        scene->undo();
+        c->expect(!scene->scene().plates()[1].objects[0].hidden, QStringLiteral("undo shows it"));
+        scene->setActivePlate(0);
+        later(100);
+    });
+    // Rename Plate 2 by a double-click, Enter applies, undo restores.
+    steps->push_back([=] {
+        QQuickItem* row = item(QStringLiteral("plateRow_1"));
+        c->expect(row != nullptr, QStringLiteral("Plate 2 row"));
+        if (row) {
+            mouse(row, false); // switches to Plate 2; the rows are laid out again before the next frame
+        }
+        later(150);
+    });
+    steps->push_back([=] {
+        if (QQuickItem* row = item(QStringLiteral("plateRow_1"))) {
+            mouse(row, true);
+        }
+        later(200);
+    });
+    steps->push_back([=] {
+        QQuickItem* field = item(QStringLiteral("plateRename"));
+        c->expect(field != nullptr, QStringLiteral("plate name field after a double-click"));
+        if (field) {
+            field->setProperty("text", QStringLiteral("Brackets"));
+            key(Qt::Key_Return, QStringLiteral("\r"));
+        }
+        later(100);
+    });
+    steps->push_back([=] {
+        c->expect(plateName(1) == QStringLiteral("Brackets"), QStringLiteral("renamed to Brackets (%1)").arg(plateName(1)));
+        scene->undo();
+        c->expect(plateName(1) == QStringLiteral("Plate 2"), QStringLiteral("undo brings back Plate 2"));
+        scene->redo();
+        // F2 on the selected model renames it; an empty name keeps the old one.
+        scene->setActivePlate(0);
+        scene->selectObject(*sphere, Qt::NoModifier);
+        if (QQuickItem* list = window->findChild<QQuickItem*>(QStringLiteral("modelList"))) {
+            list->forceActiveFocus();
+        }
+        key(Qt::Key_F2);
+        later(200);
+    });
+    steps->push_back([=] {
+        QQuickItem* field = item(QStringLiteral("modelRename"));
+        c->expect(field != nullptr, QStringLiteral("model name field after F2"));
+        if (field) {
+            field->setProperty("text", QStringLiteral("ball"));
+            key(Qt::Key_Return, QStringLiteral("\r"));
+        }
+        later(150);
+    });
+    steps->push_back([=] {
+        c->expect(scene->scene().find(*sphere) && scene->scene().find(*sphere)->name == "ball",
+                  QStringLiteral("model renamed to ball"));
+        scene->renameModel(0, QStringLiteral("   "));
+        c->expect(scene->scene().find(*sphere)->name == "ball", QStringLiteral("empty name keeps the old one"));
+        // Raft and lift per plate.
+        auto plate = scene->scene().plate();
+        plate.lift = 5;
+        scene->scene().setSupportPlate(plate);
+        scene->plateSettingsEdited();
+        scene->setActivePlate(1);
+        auto plate2 = scene->scene().plate();
+        plate2.lift = 0;
+        scene->scene().setSupportPlate(plate2);
+        scene->plateSettingsEdited();
+        scene->setActivePlate(0);
+        c->near(scene->scene().plate().lift, 5, QStringLiteral("Plate 1 keeps lift 5"));
+        scene->setActivePlate(1);
+        c->near(scene->scene().plate().lift, 0, QStringLiteral("Brackets keeps lift 0"));
+        // Own lift and speed on Brackets, sliced in the Slice mode.
+        window->setProperty("mode", QStringLiteral("slice"));
+        waitFor(ready, 60000, QStringLiteral("Brackets sliced"));
+    });
+    // A hidden model is a warning in Checks, confirmed before export; gone once it is shown again.
+    steps->push_back([=] {
+        auto hiddenCheck = [=]() -> QVariantMap {
+            for (const QVariant& v : slicing->checks()) {
+                if (v.toMap().value(QStringLiteral("id")) == QLatin1String("hidden")) {
+                    return v.toMap();
+                }
+            }
+            return {};
+        };
+        c->expect(hiddenCheck().isEmpty(), QStringLiteral("no hidden-models row without hidden models"));
+        const ObjectId id = scene->scene().objects().front().id;
+        scene->setObjectHidden(id, true);
+        const QVariantMap m = hiddenCheck();
+        c->expect(!m.isEmpty() && !m.value(QStringLiteral("ok")).toBool() && m.value(QStringLiteral("confirm")).toBool(),
+                  QStringLiteral("hidden model warned in Checks"));
+        c->expect(slicing->exportWarnings().join(' ').contains(QStringLiteral("hidden")),
+                  QStringLiteral("hidden model in the export confirmation"));
+        scene->undo();
+        c->expect(hiddenCheck().isEmpty(), QStringLiteral("warning gone after showing it again"));
+        waitFor(ready, 60000, QStringLiteral("Brackets sliced again"));
+    });
+    steps->push_back([=] {
+        *seconds = slicing->stats().value(QStringLiteral("printSeconds")).toDouble();
+        const double resinSpeed = resins->effective().normalLiftSpeedMmS;
+        QQuickItem* box = item(QStringLiteral("ownMotion"));
+        c->expect(box != nullptr, QStringLiteral("Own lift and speed switch shown"));
+        if (box) {
+            mouse(box, false);
+        }
+        c->expect(slicing->ownMotion(), QStringLiteral("switch turns own motion on"));
+        c->near(slicing->motionValues().value(QStringLiteral("normalLiftSpeedMmS")).toDouble(), resinSpeed,
+                QStringLiteral("copied from the resin"));
+        c->expect(slicing->setMotionField(QStringLiteral("normalLiftSpeedMmS"), resinSpeed / 4),
+                  QStringLiteral("plate lift speed set"));
+        c->near(slicing->plateResin().normalLiftSpeedMmS, resinSpeed / 4, QStringLiteral("plate resin uses it"));
+        const double slower = slicing->stats().value(QStringLiteral("printSeconds")).toDouble();
+        c->expect(slower > *seconds, QStringLiteral("slower lift, longer estimate (%1 → %2 s)").arg(*seconds).arg(slower));
+        c->expect(!resins->modified(), QStringLiteral("the resin shows no pending edit"));
+        scene->setActivePlate(0);
+        c->expect(!slicing->ownMotion(), QStringLiteral("Plate 1 has no own motion"));
+        c->near(slicing->plateResin().normalLiftSpeedMmS, resinSpeed, QStringLiteral("Plate 1 uses the resin's speed"));
+        scene->setActivePlate(1);
+        scene->undo();
+        c->near(slicing->plateResin().normalLiftSpeedMmS, resinSpeed, QStringLiteral("undo: resin speed again"));
+        scene->redo();
+        c->near(slicing->plateResin().normalLiftSpeedMmS, resinSpeed / 4, QStringLiteral("redo: plate speed"));
+        // A third, empty plate: skipped by Export all; file names carry the plate names.
+        scene->addPlate();
+        const QStringList files = slicing->exportAllFiles();
+        c->expect(files.size() == 2, QStringLiteral("two files for two plates with models (%1)").arg(files.join(", ")));
+        c->expect(files.size() == 2 && files[1].contains(QStringLiteral("_Brackets.")),
+                  QStringLiteral("file name with the plate name (%1)").arg(files.value(1)));
+        c->expect(slicing->suggestedFileName().startsWith(QStringLiteral("print_Plate 2.")),
+                  QStringLiteral("empty plate's name (%1)").arg(slicing->suggestedFileName()));
+        QDir(exportDir).removeRecursively();
+        QDir().mkpath(exportDir);
+        *ticks = 0;
+        auto* timer = new QTimer(window);
+        QObject::connect(timer, &QTimer::timeout, window, [ticks, timer, slicing] {
+            ++*ticks;
+            if (!slicing->exportingAll()) {
+                timer->deleteLater();
+            }
+        });
+        slicing->exportAllPlates(QUrl::fromLocalFile(exportDir));
+        timer->start(10);
+        c->expect(slicing->exportingAll(), QStringLiteral("export all started"));
+        waitFor([=] { return !slicing->exportingAll(); }, 120000, QStringLiteral("export all finished"));
+    });
+    steps->push_back([=] {
+        const QVariantList report = slicing->exportAllReport();
+        c->expect(report.size() == 3, QStringLiteral("report lists three plates (%1)").arg(report.size()));
+        for (const QVariant& v : report) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("skipped")).toBool()) {
+                c->expect(m.value(QStringLiteral("plate")).toString() == QStringLiteral("Plate 2"),
+                          QStringLiteral("the empty plate is reported as skipped"));
+                continue;
+            }
+            c->expect(m.value(QStringLiteral("sizeMb")).toDouble() > 0, QStringLiteral("file size reported"));
+            c->expect(m.value(QStringLiteral("ok")).toBool(),
+                      QStringLiteral("plate %1 written (%2)")
+                          .arg(m.value(QStringLiteral("plate")).toString(), m.value(QStringLiteral("message")).toString()));
+            c->expect(QFile::exists(QDir(exportDir).filePath(m.value(QStringLiteral("file")).toString())),
+                      QStringLiteral("file %1 exists").arg(m.value(QStringLiteral("file")).toString()));
+        }
+        c->expect(scene->activePlate() == 2, QStringLiteral("the active plate is restored"));
+        c->expect(*ticks > 5, QStringLiteral("GUI kept running during export all (%1 ticks)").arg(*ticks));
+        c->expect(popup(QStringLiteral("exportAllReport")) != nullptr, QStringLiteral("report dialog shown"));
+        if (QObject* d = popup(QStringLiteral("exportAllReport"))) {
+            QMetaObject::invokeMethod(d, "close");
+        }
+        // Cancel during the second plate: the first file stays, no second file.
+        QDir(exportDir).removeRecursively();
+        QDir().mkpath(exportDir);
+        slicing->exportAllPlates(QUrl::fromLocalFile(exportDir));
+        waitFor([=] { return slicing->exportAllText().startsWith(QStringLiteral("Plate 2 of 2")); }, 60000,
+                QStringLiteral("export all reached the second plate"));
+    });
+    steps->push_back([=] {
+        slicing->cancelExportAll();
+        c->expect(!slicing->exportingAll(), QStringLiteral("cancel stops export all"));
+        const QStringList files = slicing->exportAllFiles();
+        c->expect(files.size() == 2 && QFile::exists(QDir(exportDir).filePath(files[0])),
+                  QStringLiteral("first file kept after cancel"));
+        c->expect(files.size() == 2 && !QFile::exists(QDir(exportDir).filePath(files[1])),
+                  QStringLiteral("no second file after cancel"));
+        c->expect(scene->activePlate() == 2, QStringLiteral("active plate restored after cancel"));
+        if (QObject* d = popup(QStringLiteral("exportAllReport"))) {
+            QMetaObject::invokeMethod(d, "close");
+        }
+        window->setProperty("mode", QStringLiteral("transform"));
+        // Delete a plate with models: confirmation, undo brings it back.
+        scene->setActivePlate(1);
+        QQuickItem* remove = item(QStringLiteral("removePlate"));
+        c->expect(remove != nullptr, QStringLiteral("delete plate button"));
+        if (remove) {
+            mouse(remove, false);
+        }
+        later(300);
+    });
+    steps->push_back([=] {
+        QObject* dialog = popup(QStringLiteral("removePlateDialog"));
+        c->expect(dialog != nullptr, QStringLiteral("confirmation for a plate with models"));
+        c->expect(scene->plateCount() == 3, QStringLiteral("nothing deleted before confirming"));
+        if (dialog) {
+            QMetaObject::invokeMethod(dialog, "accept");
+        }
+        later(200);
+    });
+    steps->push_back([=] {
+        c->expect(scene->plateCount() == 2 && scene->activePlate() == 0,
+                  QStringLiteral("Brackets deleted, the previous plate active"));
+        scene->undo();
+        c->expect(scene->plateCount() == 3 && plateName(1) == QStringLiteral("Brackets") &&
+                      scene->scene().plates()[1].objects.size() == 1,
+                  QStringLiteral("undo brings the plate and its model back"));
+        // Viewport context menu: right click on the model of Plate 1.
+        scene->setActivePlate(0);
+        scene->selectObject(*sphere, Qt::NoModifier);
+        viewport->fitView();
+        scene->clearSelection();
+        later(600);
+    });
+    steps->push_back([=] {
+        const QPointF p = viewport->mapToScene({viewport->width() / 2, viewport->height() / 2});
+        auto send = [&](QEvent::Type type, Qt::MouseButtons buttons) {
+            QMouseEvent e(type, p, window->mapToGlobal(p), Qt::RightButton, buttons, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &e);
+        };
+        send(QEvent::MouseButtonPress, Qt::RightButton);
+        send(QEvent::MouseButtonRelease, Qt::NoButton);
+        waitFor([=] { return popup(QStringLiteral("viewportMenu")) != nullptr; }, 3000,
+                QStringLiteral("viewport context menu on a right click"));
+    });
+    steps->push_back([=] {
+        c->expect(scene->scene().isSelected(*sphere), QStringLiteral("right click selects the model"));
+        if (QObject* m = popup(QStringLiteral("viewportMenu"))) {
+            QMetaObject::invokeMethod(m, "close");
+        }
+        // Project round trip with three plates.
+        QFile::remove(projectPath);
+        scene->setActivePlate(1);
+        project->saveAs(QUrl::fromLocalFile(projectPath));
+        waitFor([=] { return !project->busy() && QFile::exists(projectPath); }, 20000, QStringLiteral("project saved"));
+    });
+    steps->push_back([=] {
+        c->expect(!project->modified(), QStringLiteral("saved project not modified"));
+        scene->setActivePlate(0);
+        c->expect(!project->modified(), QStringLiteral("switching plates is no modification"));
+        project->newProject();
+        c->expect(scene->plateCount() == 1, QStringLiteral("new project: one plate"));
+        project->open(QUrl::fromLocalFile(projectPath));
+        waitFor([=] { return !project->busy() && scene->plateCount() == 3; }, 20000, QStringLiteral("project reopened"));
+    });
+    steps->push_back([=] {
+        c->expect(plateName(1) == QStringLiteral("Brackets") && scene->activePlate() == 1,
+                  QStringLiteral("plates and the active plate restored"));
+        c->near(scene->scene().plate().lift, 0, QStringLiteral("Brackets' lift restored"));
+        c->expect(slicing->ownMotion(), QStringLiteral("Brackets' own motion restored"));
+        const auto& p1 = scene->scene().plates()[0];
+        c->expect(p1.objects.size() == 1 && p1.objects[0].name == "ball", QStringLiteral("Plate 1 model restored"));
+        c->near(p1.settings.lift, 5, QStringLiteral("Plate 1 lift restored"));
+        c->expect(scene->scene().plates()[1].objects.size() == 1 &&
+                      scene->scene().plates()[1].objects[0].placement.position == *handlePos,
+                  QStringLiteral("moved model restored at its position"));
+        later(300);
+    });
+    (*next)();
+}
+
+void runPlaceSelfTest(QQuickWindow* window, ViewportItem* viewport, SceneController* scene,
+                      TransformController* transform, const QString& screenshot)
+{
+    namespace core = resintinker::core;
+    Sequence seq;
+    auto c = seq.c;
+    auto steps = seq.steps;
+    auto next = seq.next;
+    auto finish = [=] {
+        const bool saved = window->grabWindow().save(screenshot);
+        c->expect(saved, QStringLiteral("screenshot saved"));
+        const bool ok = c->failures.isEmpty();
+        qInfo("self-test-place: %s, screenshot %s", ok ? "PASS" : "FAIL", qPrintable(screenshot));
+        for (const QString& f : c->failures) {
+            qWarning("self-test-place:   %s", qPrintable(f));
+        }
+        QCoreApplication::exit(ok ? EXIT_SUCCESS : EXIT_FAILURE);
+    };
+    *next = [=] {
+        if (steps->empty()) {
+            finish();
+            return;
+        }
+        auto step = steps->front();
+        steps->erase(steps->begin());
+        step();
+    };
+    auto later = [=](int ms) { QTimer::singleShot(ms, window, [next] { (*next)(); }); };
+    auto waitFor = [=](std::function<bool()> cond, int timeoutMs, QString what) {
+        auto timer = std::make_shared<QElapsedTimer>();
+        timer->start();
+        auto poll = std::make_shared<std::function<void()>>();
+        *poll = [=] {
+            if (cond()) {
+                (*next)();
+            } else if (timer->elapsed() > waitMs(timeoutMs)) {
+                c->expect(false, what);
+                finish();
+            } else {
+                QTimer::singleShot(20, window, *poll);
+            }
+        };
+        (*poll)();
+    };
+    auto item = [=](const QString& name) { return findItem(window->contentItem(), name); };
+    // Through the window system, like real input: shortcuts see the key before the focused item.
+    auto key = [=](int k, const QString& text = {}) {
+        QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+            window, QEvent::KeyPress, k, Qt::NoModifier, text);
+        QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+            window, QEvent::KeyRelease, k, Qt::NoModifier, text);
+    };
+    auto moveTo = [=](QPointF itemPos) {
+        const QPointF scenePos = viewport->mapToScene(itemPos);
+        QMouseEvent move(QEvent::MouseMove, scenePos, window->mapToGlobal(scenePos), Qt::NoButton, Qt::NoButton,
+                         Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &move);
+    };
+    auto screen = [=](core::Vec3d p) -> std::optional<QPointF> {
+        const auto v = viewport->gizmoView().project({float(p.x), float(p.y), float(p.z)});
+        if (!v) {
+            return std::nullopt;
+        }
+        return QPointF(v->x, v->y);
+    };
+    // The face's normal in world space for a placement (the mesh normal through the inverse transpose).
+    auto worldNormal = [](const core::Placement& p, core::Vec3d meshNormal) {
+        return core::normalize(core::linearPart(p).inverse().transposed() * meshNormal);
+    };
+    struct State
+    {
+        core::ObjectId id = 0;
+        core::Placement before;
+        core::Vec3d meshNormal;
+        int face = -1;
+        QPointF facePos;
+        quint64 uploads = 0;
+        std::vector<std::pair<core::ObjectId, core::Placement>> pair;
+    };
+    auto st = std::make_shared<State>();
+
+    steps->push_back([=] { waitFor([=] { return scene->count() == 1 && viewport->hasModel(); }, 8000,
+                                   QStringLiteral("model loaded")); });
+    steps->push_back([=] {
+        activateAndWait(window);
+        scene->selectRow(0, 0);
+        st->id = scene->singleSelection();
+        st->before = scene->scene().find(st->id)->placement;
+        st->uploads = viewport->vertexUploads();
+        key(Qt::Key_L, QStringLiteral("l"));
+        c->expect(transform->placeOnFace(), QStringLiteral("L turns Place on face on"));
+        auto* status = item(QStringLiteral("placeOnFaceStatus"));
+        c->expect(status && status->isVisible(), QStringLiteral("status shown under the buttons"));
+        waitFor([=] { return transform->facesReady(); }, 3000, QStringLiteral("faces computed"));
+    });
+    steps->push_back([=] {
+        qInfo("self-test-place: faces of %d triangles in %.1f ms", int(viewport->triangleCount()),
+              transform->lastFacesMs());
+        c->timing(transform->lastFacesMs() < 300.0,
+                  QStringLiteral("faces within 300 ms (%1 ms)").arg(transform->lastFacesMs()));
+        const auto& faces = transform->worldFaces();
+        c->expect(!faces.empty(), QStringLiteral("the model has faces to rest on"));
+        // The largest face facing the camera, clicked at its center.
+        const core::Vec3d eye = [&] {
+            const auto e = viewport->camera().eye();
+            return core::Vec3d{e.x, e.y, e.z};
+        }();
+        double bestArea = 0;
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            const core::Vec3d toEye = core::normalize(eye - faces[i].center);
+            const auto px = screen(faces[i].center);
+            if (core::dot(toEye, faces[i].normal) > 0.25 && px && faces[i].area > bestArea) {
+                bestArea = faces[i].area;
+                st->face = int(i);
+                st->facePos = *px;
+            }
+        }
+        c->expect(st->face >= 0, QStringLiteral("a face facing the camera"));
+        if (st->face < 0) {
+            finish();
+            return;
+        }
+        const core::Placement& p = scene->scene().find(st->id)->placement;
+        st->meshNormal = core::normalize(core::linearPart(p).transposed() * faces[std::size_t(st->face)].normal);
+        moveTo(st->facePos);
+        later(100);
+    });
+    steps->push_back([=] {
+        c->expect(transform->hoveredFace() == st->face,
+                  QStringLiteral("hover marks the face under the cursor (%1, expected %2)")
+                      .arg(transform->hoveredFace())
+                      .arg(st->face));
+        c->timing(transform->lastHoverMs() < 2.0,
+                  QStringLiteral("hover within 2 ms (%1 ms)").arg(transform->lastHoverMs()));
+        clickAt(window, viewport, st->facePos);
+        later(100);
+    });
+    steps->push_back([=] {
+        const core::Placement& p = scene->scene().find(st->id)->placement;
+        c->expect(!transform->placeOnFace(), QStringLiteral("a click on a face leaves the tool"));
+        c->near(worldNormal(p, st->meshNormal).z, -1.0, QStringLiteral("clicked face points down"), 1e-6);
+        c->near(p.position.x, st->before.position.x, QStringLiteral("X kept"), 1e-9);
+        c->near(p.position.y, st->before.position.y, QStringLiteral("Y kept"), 1e-9);
+        c->expect(p.keepOnPlate, QStringLiteral("on the plate"));
+        c->near(transform->worldBounds().min.z, 0.0, QStringLiteral("rests on the plate"), 1e-6);
+        scene->undo();
+        c->expect(scene->scene().find(st->id)->placement == st->before, QStringLiteral("one undo restores it"));
+        // Esc leaves without a change.
+        key(Qt::Key_L, QStringLiteral("l"));
+        c->expect(transform->placeOnFace(), QStringLiteral("L again"));
+        later(50);
+    });
+    steps->push_back([=] {
+        key(Qt::Key_Escape);
+        c->expect(!transform->placeOnFace(), QStringLiteral("Esc leaves the tool"));
+        c->expect(scene->scene().find(st->id)->placement == st->before, QStringLiteral("Esc changes nothing"));
+        c->expect(scene->singleSelection() == st->id, QStringLiteral("Esc keeps the selection"));
+        // Lay flat on two models: a tilted duplicate and the original.
+        scene->selectRow(0, 0);
+        scene->duplicateSelected();
+        waitFor([=] { return scene->count() == 2; }, 3000, QStringLiteral("duplicated"));
+    });
+    steps->push_back([=] {
+        core::ObjectId dup = 0;
+        for (const core::SceneObject& o : scene->scene().objects()) {
+            dup = o.id != st->id ? o.id : dup;
+        }
+        core::Placement tilted = scene->scene().find(dup)->placement;
+        tilted.rotationDeg = {33, -21, 12};
+        scene->setPlacement(dup, tilted, {}, false);
+        scene->selectAll();
+        st->pair.clear();
+        for (const core::ObjectId id : scene->scene().selection()) {
+            st->pair.emplace_back(id, scene->scene().find(id)->placement);
+        }
+        auto* button = item(QStringLiteral("layFlatButton"));
+        c->expect(button && button->isEnabled(), QStringLiteral("Lay flat enabled with two models selected"));
+        QMetaObject::invokeMethod(button, "clicked");
+        waitFor([=] { return !transform->layFlatBusy(); }, 3000, QStringLiteral("Lay flat done"));
+    });
+    steps->push_back([=] {
+        const auto& mesh = scene->scene().find(st->id)->mesh;
+        const core::RestingFaces faces = core::restingFaces(mesh->positions());
+        c->expect(!faces.faces.empty(), QStringLiteral("faces for Lay flat"));
+        for (const auto& [id, before] : st->pair) {
+            const core::SceneObject* o = scene->scene().find(id);
+            if (!o || faces.faces.empty()) {
+                continue;
+            }
+            c->near(worldNormal(o->placement, faces.faces.front().normal).z, -1.0,
+                    QStringLiteral("model %1 on its largest face").arg(id), 1e-6);
+        }
+        scene->undo();
+        for (const auto& [id, before] : st->pair) {
+            const core::SceneObject* o = scene->scene().find(id);
+            c->expect(o && o->placement == before, QStringLiteral("one undo restores model %1").arg(id));
+        }
+        // Sinking: the duplicate goes, the original sinks.
+        scene->selectRow(1, 0);
+        scene->removeSelected();
+        scene->selectRow(0, 0);
+        transform->setKeepOnPlate(false);
+        transform->setPosition(2, -2.0);
+        later(50);
+    });
+    steps->push_back([=] {
+        c->near(transform->worldBounds().min.z, -2.0, QStringLiteral("sunk 2 mm"), 1e-6);
+        c->expect(!transform->outOfVolume(), QStringLiteral("a sunk model is not outside the volume"));
+        c->near(transform->sunkDepth(), 2.0, QStringLiteral("sunk depth"), 1e-9);
+        auto* note = item(QStringLiteral("sunkNote"));
+        c->expect(note && note->isVisible(), QStringLiteral("sunk note shown"));
+        const double height = transform->worldBounds().max.z - transform->worldBounds().min.z;
+        transform->setPosition(2, -1e4);
+        c->near(transform->posZ(), transform->minZ(), QStringLiteral("Z limited"), 1e-9);
+        c->expect(transform->minZ() > -height && transform->minZ() < -height + 0.2,
+                  QStringLiteral("limit is the height minus one layer (%1 of %2)").arg(transform->minZ()).arg(height));
+        transform->setPosition(2, -2.0);
+        c->expect(viewport->vertexUploads() == st->uploads, QStringLiteral("no vertex upload"));
+        // The screenshot shows the highlighted faces on the sunk model.
+        key(Qt::Key_L, QStringLiteral("l"));
+        moveTo(st->facePos);
+        later(200);
+    });
+    QTimer::singleShot(0, window, [next] { (*next)(); });
 }

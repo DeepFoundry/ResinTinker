@@ -53,6 +53,9 @@ struct SliceObject
     Vec3d translation;
     std::shared_ptr<const SliceHollow> hollow; // set: rasterized on its own, hollowed and cut, then merged
     std::uint64_t tag = 0;                     // reported in TrappedCavity::object
+    // Raft objects are cut back from models (SliceInput::raftGapMm); supports and models are sliced as they are.
+    enum class Role : std::uint8_t { Model, Support, Raft };
+    Role role = Role::Model;
 };
 
 struct SliceInput
@@ -71,6 +74,9 @@ struct SliceInput
     double xyCompensationMm = 0;
     double elephantFootMm = 0;
     int bottomLayers = 0;
+    // > 0: in every layer, Raft objects are removed where they come closer than this to a Model object (a model
+    // standing on the plate next to its raft); 0: the raft is sliced as it is.
+    double raftGapMm = 0;
     [[nodiscard]] double offsetMm(int layer) const
     {
         return xyCompensationMm - (layer < bottomLayers ? elephantFootMm : 0.0);

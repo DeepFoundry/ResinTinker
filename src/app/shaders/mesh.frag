@@ -1,11 +1,13 @@
 #version 440
 
-// Flat shading: the face normal comes from screen-space derivatives of the view-space position,
-// so no normal attribute is needed. The normal is flipped to face the viewer, which makes the
-// result independent of triangle winding and of the backend's Y convention.
+// Flat shading with the face normal from the vertex data (computed in double precision on the CPU: screen-space
+// derivatives give noisy normals on long thin triangles, which showed as wrongly tinted overhangs); degenerate
+// triangles fall back to the derivatives. The normal is flipped to face the viewer, which makes the result
+// independent of triangle winding and of the backend's Y convention.
 
 layout(location = 0) in vec3 vViewPos;
 layout(location = 1) in float vWorldZ;
+layout(location = 2) flat in vec4 vViewNormal;
 
 layout(std140, binding = 0) uniform Uniforms {
     mat4 mvp;
@@ -15,6 +17,7 @@ layout(std140, binding = 0) uniform Uniforms {
     vec4 overhang; // xyz: world up in view space, w: cos(threshold)
     vec4 clip;     // x, y: world Z range kept; z: 1 = clip this item; w: 1 = paint back faces as the cut cap
     vec4 zRow;     // world Z = dot(zRow, vec4(position, 1))
+    mat4 normalMatrix; // inverse transpose of modelView (upper 3x3)
 } u;
 
 layout(location = 0) out vec4 fragColor;
@@ -29,7 +32,9 @@ void main()
             return;
         }
     }
-    vec3 n = normalize(cross(dFdx(vViewPos), dFdy(vViewPos)));
+    vec3 n = vViewNormal.w > 0.5 && dot(vViewNormal.xyz, vViewNormal.xyz) > 1e-12
+                 ? normalize(vViewNormal.xyz)
+                 : normalize(cross(dFdx(vViewPos), dFdy(vViewPos)));
     vec3 v = normalize(-vViewPos);
     if (dot(n, v) < 0.0)
         n = -n;

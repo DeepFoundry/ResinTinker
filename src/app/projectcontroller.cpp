@@ -63,6 +63,14 @@ struct ProjectController::SaveSnapshot
         core::Placement placement;
         std::shared_ptr<const core::SupportSet> supports;
         std::shared_ptr<const core::HollowState> hollow;
+        std::size_t plate = 0; // index into plates
+        bool hidden = false;
+    };
+    struct PlateInfo
+    {
+        QString name;
+        core::SupportPlate settings;
+        std::optional<core::PlateMotion> motion;
     };
     QString path;
     Kind kind = Kind::Save;
@@ -71,7 +79,9 @@ struct ProjectController::SaveSnapshot
     project::ProfileRecord printer;
     project::ProfileRecord resin;
     QString resinStored;
-    core::SupportPlate plate;
+    std::vector<PlateInfo> plates;
+    std::size_t activePlate = 0;
+    std::vector<std::size_t> missingPlate; // plate index of each missing model
     QJsonObject camera;
     QString originalPath;
     project::ProjectSummary summary;
@@ -82,6 +92,9 @@ struct ProjectController::SaveResult
     QString error;
     QString path;
     QStringList reserialized; // bundle: models written from memory because their file was gone or changed
+    // Bundle: the linked sources and their embedded replacements (the project then uses the bundle's models).
+    std::vector<std::pair<std::shared_ptr<const core::ModelSource>, std::shared_ptr<const core::ModelSource>>>
+        embedded;
 };
 
 struct ProjectController::OpenResult
@@ -296,7 +309,7 @@ void ProjectController::markSaved()
 
 void ProjectController::updateModified()
 {
-    const bool modified = m_forceModified || !(m_scene->scene().state() == m_savedState) ||
+    const bool modified = m_forceModified || !m_scene->scene().state().sameContent(m_savedState) ||
                           m_scene->missing().size() != m_savedMissing ||
                           m_printers->currentId() != m_savedPrinter ||
                           project::resinChecksum(m_resins->effective()) != m_savedResin;
@@ -364,12 +377,20 @@ std::shared_ptr<ProjectController::SaveSnapshot> ProjectController::snapshot(con
     auto s = std::make_shared<SaveSnapshot>();
     s->path = path;
     s->kind = kind;
-    for (const core::SceneObject& o : m_scene->scene().objects()) {
-        s->objects.push_back(
-            {o.mesh, o.source, QString::fromStdString(o.name), o.placement, o.supports, o.hollow});
+    const auto& plates = m_scene->scene().plates();
+    for (std::size_t pi = 0; pi < plates.size(); ++pi) {
+        const core::Plate& plate = plates[pi];
+        s->plates.push_back({QString::fromStdString(plate.name), plate.settings, plate.motion});
+        for (const core::SceneObject& o : plate.objects) {
+            s->objects.push_back(
+                {o.mesh, o.source, QString::fromStdString(o.name), o.placement, o.supports, o.hollow, pi, o.hidden});
+        }
+        for (std::size_t mi : m_scene->missingOf(plate.id)) {
+            s->missing.push_back(m_scene->missing()[mi]);
+            s->missingPlate.push_back(pi);
+        }
     }
-    s->missing = m_scene->missing();
-    s->plate = m_scene->scene().plate();
+    s->activePlate = static_cast<std::size_t>(std::max(0, m_scene->scene().activePlateIndex()));
     const core::PrinterProfile& printer = m_printers->current();
     s->printer = {m_printers->currentId(), QString::fromStdString(printer.name),
                   project::printerChecksum(printer), project::printerValues(printer)};
@@ -384,6 +405,7 @@ std::shared_ptr<ProjectController::SaveSnapshot> ProjectController::snapshot(con
         s->originalPath = m_filePath;
     }
     s->summary.models = int(s->objects.size() + s->missing.size());
+    s->summary.plates = int(s->plates.size());
     s->summary.printer = s->printer.name;
     s->summary.resin = s->resin.name;
     if (m_slicing && m_slicing->hasResult() && !m_slicing->outdated() && !m_slicing->busy()) {
@@ -440,7 +462,9 @@ void ProjectController::startSave(const QString& path, Kind kind)
             // Home screen preview: the models as placed (recovery copies are not shown there).
             std::vector<Previews::PlacedMesh> placed;
             for (const auto& o : snap->objects) {
-                placed.push_back({o.mesh.get(), o.placement});
+                if (o.plate == snap->activePlate) {
+                    placed.push_back({o.mesh.get(), o.placement});
+                }
             }
             const QByteArray png = Previews::toPng(Previews::render(placed));
             if (!png.isEmpty()) {
@@ -448,6 +472,15 @@ void ProjectController::startSave(const QString& path, Kind kind)
                                  std::make_shared<const std::vector<char>>(png.begin(), png.end())});
             }
         }
+        doc.plates.clear();
+        for (const auto& p : snap->plates) {
+            project::PlateRecord rec;
+            rec.name = p.name;
+            rec.supportPlate = p.settings;
+            rec.motion = p.motion;
+            doc.plates.push_back(std::move(rec));
+        }
+        doc.activePlate = static_cast<int>(snap->activePlate);
         std::map<const void*, QString> keys; // source (or mesh) -> key
         int next = 1;
         auto embed = [&](project::SourceRecord& rec, std::shared_ptr<const std::vector<char>> bytes,
@@ -494,14 +527,23 @@ void ProjectController::startSave(const QString& path, Kind kind)
                     } else {
                         embed(rec, bytes, ext);
                     }
+                    if (bundle && o.source) {
+                        auto embeddedSource = std::make_shared<core::ModelSource>(*o.source);
+                        embeddedSource->sha256 = rec.sha256.toStdString();
+                        embeddedSource->size = static_cast<std::uint64_t>(rec.size);
+                        embeddedSource->extension = rec.extension.toStdString();
+                        embeddedSource->bytes = bytes;
+                        result->embedded.emplace_back(o.source, std::move(embeddedSource));
+                    }
                 }
                 found = keys.emplace(identity, rec.key).first;
                 doc.sources.push_back(rec);
             }
-            doc.models.push_back({found->second, o.name, o.placement, o.supports, o.hollow});
+            doc.plates[o.plate].models.push_back({found->second, o.name, o.placement, o.supports, o.hollow, o.hidden});
         }
         // Missing linked models are written back unchanged, pointing at the same file from the new location.
-        for (const MissingModel& m : snap->missing) {
+        for (std::size_t mi = 0; mi < snap->missing.size(); ++mi) {
+            const MissingModel& m = snap->missing[mi];
             const auto same =
                 std::find_if(doc.sources.begin(), doc.sources.end(), [&](const project::SourceRecord& r) {
                     return !r.embedded && r.absolute == m.source.absolute && r.sha256 == m.source.sha256;
@@ -519,9 +561,8 @@ void ProjectController::startSave(const QString& path, Kind kind)
                 key = rec.key;
                 doc.sources.push_back(rec);
             }
-            doc.models.push_back({key, m.name, m.placement, m.supports, m.hollow});
+            doc.plates[snap->missingPlate[mi]].models.push_back({key, m.name, m.placement, m.supports, m.hollow, m.hidden});
         }
-        doc.supportPlate = snap->plate;
 
         QSaveFile out(snap->path);
         QString error;
@@ -573,7 +614,15 @@ void ProjectController::finishSave(Job* job, const std::shared_ptr<SaveResult>& 
         return;
     }
     QString text = tr("Saved %1").arg(QFileInfo(result->path).fileName());
-    if (kind == Kind::Save) {
+    if (kind == Kind::Bundle && !result->embedded.empty()) {
+        // Save As Bundle is a Save As: the project continues with the bundle's embedded models.
+        std::vector<std::pair<const core::ModelSource*, std::shared_ptr<const core::ModelSource>>> replacements;
+        for (const auto& [from, to] : result->embedded) {
+            replacements.emplace_back(from.get(), to);
+        }
+        m_scene->replaceSources(replacements);
+    }
+    if (kind == Kind::Save || kind == Kind::Bundle) {
         setFilePath(QFileInfo(result->path).absoluteFilePath());
         markSaved();
         m_recoveryCounter = m_changeCounter;
@@ -765,21 +814,27 @@ void ProjectController::finishOpen(Job* job, const std::shared_ptr<OpenResult>& 
         return;
     }
     const project::ProjectDoc& doc = result->doc;
-    std::vector<core::SceneObject> objects;
+    std::vector<core::Plate> plates;
     std::vector<MissingModel> missing;
     std::set<const core::ModelSource*> changed;
     std::map<QString, std::shared_ptr<const core::Mesh>> meshes;
     QStringList missingNames;
     QStringList changedNames;
     QStringList errors;
-    for (const project::ModelRecord& m : doc.models) {
+    for (std::size_t pi = 0; pi < doc.plates.size(); ++pi) {
+    const project::PlateRecord& plateRecord = doc.plates[pi];
+    core::Plate plate;
+    plate.name = plateRecord.name.toStdString();
+    plate.settings = plateRecord.supportPlate;
+    plate.motion = plateRecord.motion;
+    for (const project::ModelRecord& m : plateRecord.models) {
         auto it = result->sources.find(m.source);
         if (it == result->sources.end()) {
             continue;
         }
         OpenResult::Source& src = it->second;
         if (src.status == OpenResult::Source::Missing || src.status == OpenResult::Source::Error) {
-            MissingModel mm{m.name, m.placement, src.record, m.supports, m.hollow};
+            MissingModel mm{m.name, m.placement, src.record, m.supports, m.hollow, pi, m.hidden};
             if (!src.relativeCandidate.isEmpty()) {
                 mm.source.relative = src.relativeCandidate; // absolute until saved again
             }
@@ -802,15 +857,19 @@ void ProjectController::finishOpen(Job* job, const std::shared_ptr<OpenResult>& 
         o.source = src.loaded.source;
         o.supports = m.supports;
         o.hollow = m.hollow;
+        o.hidden = m.hidden;
         if (src.status == OpenResult::Source::Changed) {
             changed.insert(o.source.get());
             changedNames.push_back(m.name);
         }
-        objects.push_back(std::move(o));
+        plate.objects.push_back(std::move(o));
+    }
+    plates.push_back(std::move(plate));
     }
     missingNames.removeDuplicates();
     changedNames.removeDuplicates();
-    m_scene->replaceAll(std::move(objects), std::move(missing), std::move(changed), doc.supportPlate);
+    m_scene->replaceAll(std::move(plates), static_cast<std::size_t>(doc.activePlate), std::move(missing),
+                        std::move(changed));
     if (m_viewport) {
         if (doc.camera.isEmpty()) {
             m_viewport->fitView();

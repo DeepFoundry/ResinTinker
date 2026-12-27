@@ -5,6 +5,7 @@
 
 #include "resintinker/core/printer.hpp"
 
+#include <array>
 #include <functional>
 #include <map>
 #include <span>
@@ -76,6 +77,19 @@ const char* suggestedResinReplacement(std::string_view key);
 void defaultMissingTwoStage(ResinProfile& p, const std::function<bool(std::string_view key)>& present);
 std::span<const ResinNumberField> resinNumberFields();
 const ResinNumberField* findResinNumberField(std::string_view key);
+
+// The platform motion a plate can set apart from its resin (add-multiple-plates): lift and retract heights and
+// speeds of the bottom and normal layers, in the order of plateMotionKeys() (resin field keys).
+struct PlateMotion
+{
+    std::array<double, 14> values{};
+    bool operator==(const PlateMotion&) const = default;
+};
+std::span<const char* const> plateMotionKeys();
+bool isPlateMotionKey(std::string_view key);
+PlateMotion motionOf(const ResinProfile& resin);
+// The resin with the plate's motion in place of its own.
+ResinProfile withMotion(ResinProfile resin, const PlateMotion& motion);
 
 // Built-in "Generic Standard Resin @ Mono 4K 0.05" (conservative values); also the defaults for imports.
 ResinProfile genericMono4KResin();
