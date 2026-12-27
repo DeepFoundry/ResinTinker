@@ -683,7 +683,7 @@ void HollowController::click(core::Vec3d origin, core::Vec3d dir, bool ctrl)
         setSelection({{hole->object, hole->hole}});
         if (hole->channel >= 0) {
             m_channel = ChannelRef{hole->object, hole->hole, hole->channel};
-            setMessage(tr("Channel selected: X removes it"));
+            setMessage(tr("Channel selected: drag it to move its end, X removes it"));
             emit selectionChanged();
         } else {
             setMessage({});
@@ -732,10 +732,18 @@ bool HollowController::beginDrag(core::Vec3d origin, core::Vec3d dir)
         return false;
     }
     const auto hole = pickHole(origin, core::normalize(dir));
-    if (!hole || hole->channel >= 0 ||
-        std::find(m_selection.begin(), m_selection.end(), HoleRef{hole->object, hole->hole}) ==
-            m_selection.end()) {
+    if (!hole || std::find(m_selection.begin(), m_selection.end(), HoleRef{hole->object, hole->hole}) ==
+                     m_selection.end()) {
         return false;
+    }
+    if (hole->channel >= 0) {
+        // Only the selected channel is dragged (by its end); a press on another one selects it on release.
+        if (!m_channel || m_channel->object != hole->object || m_channel->hole != hole->hole ||
+            m_channel->channel != hole->channel) {
+            return false;
+        }
+        m_drag = Drag{hole->object, hole->hole, false, {}, {}, hole->channel};
+        return true;
     }
     m_drag = Drag{hole->object, hole->hole, false, {}, {}};
     return true;
@@ -831,10 +839,16 @@ void HollowController::drag(core::Vec3d origin, core::Vec3d dir)
         edit(m_drag->object, std::move(s), kDragKey, true);
         return;
     }
-    // Of all surface points under the cursor, the one nearest to the hole's current position: a hole on the
-    // bottom or on the far side keeps sliding there even when the ray enters the model elsewhere first.
+    // Of all surface points under the cursor, the one nearest to the hole's (or the channel end's) current
+    // position: one on the bottom or on the far side keeps sliding there even when the ray enters the model
+    // elsewhere first.
+    const bool channel = m_drag->channel >= 0;
+    if (channel && m_drag->channel >= int(h->channels.size())) {
+        return;
+    }
+    core::SupportTip& moved = channel ? h->channels[std::size_t(m_drag->channel)] : h->at;
     std::optional<core::SurfaceHit> hit;
-    const core::Vec3d current = owner->linear * h->at.point + owner->translation;
+    const core::Vec3d current = owner->linear * moved.point + owner->translation;
     double bestDist = 0;
     core::Vec3d o = origin;
     for (int k = 0; k < 16; ++k) {
@@ -852,8 +866,8 @@ void HollowController::drag(core::Vec3d origin, core::Vec3d dir)
     if (!hit) {
         return; // off the model: keep the last position
     }
-    h->at = hit->local;
-    if (h->axis) { // a tilted hole keeps its direction where the new surface allows it
+    moved = hit->local;
+    if (!channel && h->axis) { // a tilted hole keeps its direction where the new surface allows it
         h->axis = core::clampTilt(*h->axis, core::normalize(h->at.normal), core::HollowState::kMaxTiltDeg);
     }
     edit(m_drag->object, std::move(s), kDragKey, true);

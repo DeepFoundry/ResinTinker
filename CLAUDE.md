@@ -112,7 +112,7 @@ Development options of the app (also usable for automated checks):
   removal with X, G moves a tree, slicing includes branches; exit 0/1.
 - `--self-test-hollow <png>`: sphere on the plate: Hollow on + undo, Select click (model, no hole) and Add hole tool (H, Esc,
   reset on leaving the mode), hole and channel previews match the click, X removes the hole, never the model (X for models only in Transform), trapped resin check (closed, a side hole opens it),
-  hole click/X/undo, drag (one undo step), tilt with the handle (30°, 80° limit, Reset direction), holes follow a rotation, bottom hole + E channel, ring in a sliced layer,
+  hole click/X/undo, drag (one undo step), tilt with the handle (30°, 80° limit, Reset direction), holes follow a rotation, bottom hole + E channel (drag of its end, undo, Esc), ring in a sliced layer,
   infill (defaults, estimate, undo, strut clamp, lattice in a sliced layer), Through hole (depth ≈ wall, preview,
   offset), Hollow off (hole still cut in a sliced layer, not-found note), project round trip; exit 0/1.
 - `--profiles-dir <dir>`: profiles root with `printers/`, `resins/` and `supports/` (GUI tests always pass an isolated one).

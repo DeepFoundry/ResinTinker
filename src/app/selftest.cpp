@@ -3699,6 +3699,25 @@ void runHollowSelfTest(QQuickWindow* window, SceneController* scene, ResinContro
             c->expect(false, QStringLiteral("channel preview over the model"));
         }
         c->expect(!hollow->preview(), QStringLiteral("no preview after E stops"));
+        // Drag the selected channel's end up the side: the end slides, the hole stays; one undo; Esc cancels.
+        if (!holes().empty() && holes()[0].channels.size() == 1) {
+            const core::DrainHole before = holes()[0];
+            hollow->click(o, {1, 0, 0}, false);
+            c->expect(hollow->channelSelected(), QStringLiteral("channel selected by a click"));
+            c->expect(hollow->beginDrag(o, {1, 0, 0}), QStringLiteral("press on the selected channel starts a drag"));
+            hollow->drag(o + core::Vec3d{0, 0, 2}, {1, 0, 0});
+            hollow->endDrag(false);
+            const core::Vec3d end = worldOf(holes()[0].channels[0]);
+            c->expect(std::abs(end.z - 5.0) < 0.3 && end.x < center->x && holes()[0].at == before.at,
+                      QStringLiteral("channel end dragged to z %1, the hole kept").arg(end.z));
+            scene->undo();
+            c->expect(holes()[0] == before, QStringLiteral("one undo puts the channel end back"));
+            if (hollow->beginDrag(o, {1, 0, 0})) {
+                hollow->drag(o + core::Vec3d{0, 0, 2}, {1, 0, 0});
+                hollow->cancel();
+            }
+            c->expect(holes()[0] == before && !hollow->dragging(), QStringLiteral("Esc cancels the channel drag"));
+        }
         waitFor(checked(0), 30000, QStringLiteral("channel opens the cavity"));
     });
     // Real slice: a ring in the middle layer, no closed cavity.
