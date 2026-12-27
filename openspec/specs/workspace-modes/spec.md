@@ -4,6 +4,7 @@
 Organizes the main window into work modes (Transform, Supports, Slice), each with its own side panel and viewport tools.
 
 ## Requirements
+
 ### Requirement: Mode bar
 The main window SHALL show a mode bar with a "Home" button (opening the Home screen, no keyboard shortcut) followed by the modes "Transform", "Hollow", "Supports" and "Slice", exactly one of which is active; while the Home screen is shown no mode button is highlighted, and choosing a mode leaves it. Switching the mode SHALL change the side panel and the viewport tools to those of the selected mode without reloading the model or changing the camera. Ctrl+1, Ctrl+2, Ctrl+3 and Ctrl+4 (Cmd on macOS) SHALL
 switch to Transform, Hollow, Supports and Slice, and each mode button's tooltip SHALL name its shortcut.
@@ -58,9 +59,9 @@ Mode panels SHALL stay visible when no model is loaded. Controls that act on mod
 ### Requirement: Common right panel
 The main window SHALL show the active mode's controls in a panel on the left, below the mode buttons, and a common
 panel on the right whose content is the same in every mode. The common panel SHALL contain two blocks with
-collapsible headers: View (display categories, view commands, SpaceMouse status) on top and Plates (the plate with its
-models) below it. The panels SHALL always be drawn on top of the viewport content. The top bar SHALL keep Open, the
-mode buttons and the printer selector. Each side panel SHALL collapse to a narrow tab at its edge (an arrow and the
+collapsible headers: View (display categories, view commands, SpaceMouse status) on top and Plates (the plates with
+their models) below it. The panels SHALL always be drawn on top of the viewport content. The top bar SHALL keep Open,
+the mode buttons and the printer selector. Each side panel SHALL collapse to a narrow tab at its edge (an arrow and the
 panel's name: the active mode's name on the left, "Scene" on the right) with a button on the panel, a click on the
 tab, Ctrl+[ (left) and Ctrl+] (right); the viewport SHALL take the freed width. The collapsed state of each panel SHALL
 persist between runs; switching modes SHALL keep it.

@@ -4,6 +4,7 @@
 Describe resins as switchable profiles with the print parameters (layers, exposure, motion), edit them on the fly in the Slice panel, order them by the printers they are tuned for, and exchange them with PrusaSlicer.
 
 ## Requirements
+
 ### Requirement: Resin profile contents
 A resin profile SHALL hold: a name, optional vendor, material type, colour and notes, a "best for" list of printer names, the layer height, the anti-aliasing level (1, 2, 4 or 8), the number of bottom layers, the bottom and normal exposure times, the bottom and normal light-off delays, for the bottom and the normal layers each a two-stage lift (first, slow stage: lift height and speed; second, fast stage: lift height 2 and lift speed 2, height 0 = one stage) and a two-stage retract (retract speed, then retract height 2 at retract speed 2 near the vat; the fast part is the rest of the total lift), the number of transition layers (exposure stepping from the bottom to the normal value), the XY compensation and the elephant foot compensation. Values SHALL be validated: layer height 0.01–0.30 mm, exposure 0.1–300 s, bottom layers 0–100, transition layers 0–100, delays 0–120 s, lift height 0.5–30 mm, lift height 2 0–30 mm, retract height 2 0–60 mm, speeds 0.1–20 mm/s (a file without the two-stage values loads as one stage: lift heights 2 are 0, the new retract speeds equal the retract speed, the retract heights 2 equal the first lift heights), XY compensation −0.50–+0.50 mm, elephant foot compensation 0–1.00 mm (both 0 when missing in a file), a non-empty name; invalid values SHALL be refused with the reason shown at the field.
 
@@ -77,3 +78,29 @@ Selecting a resin and editing a value SHALL take effect within one frame (16 ms)
 #### Scenario: Quick edit
 - **WHEN** the user steps the exposure field with the mouse wheel
 - **THEN** each step is applied and shown without visible delay
+
+### Requirement: Lift and speed per plate
+The Slice panel SHALL offer *Own lift and speed for this plate* (off by default), applying to the active plate.
+Turning it on SHALL copy the current values of the lift and retract fields (bottom and normal layers: lift height and
+speed, lift 2 height and speed, retract speed, retract 2 height and speed) from the resin as it is now, edits
+included, into the plate; while it is on, those fields SHALL show and edit the plate's values, marked as the plate's,
+and slicing, time estimates and export of that plate SHALL use them in place of the resin's (options the printer does
+not support still follow the printer profile). Exposure, light-off delays, layer settings and size compensation
+SHALL stay the resin's. Turning it off SHALL return the plate to the resin's values. Changing the switch or a plate
+value SHALL be one undo step and SHALL mark the project modified; the values SHALL be stored in the project, copied to
+a new plate from the active plate, and never written into a resin profile by *Save* or *Save as…*. Resin edits made
+while the switch is off SHALL not change plates that have it on.
+
+#### Scenario: Slower lift on one plate
+- **WHEN** Plate 2 is active, the user turns on *Own lift and speed for this plate* and sets the normal lift speed to
+  1 mm/s while the resin has 2 mm/s
+- **THEN** Plate 2's estimated time grows, its exported file holds 1 mm/s, Plate 1 still uses 2 mm/s, and the resin
+  shows no pending edit
+
+#### Scenario: Switch off
+- **WHEN** the user turns the switch off on Plate 2
+- **THEN** Plate 2 uses the resin's lift and speeds again, and undo brings back 1 mm/s
+
+#### Scenario: Save as keeps the resin's motion
+- **WHEN** the plate overrides the lift speed and the user chooses *Save as…* for the resin
+- **THEN** the new profile has the resin's lift speed, not the plate's
