@@ -135,6 +135,31 @@ TEST(Support, ZeroLiftKeepsTheModelOnThePlate)
     EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 3.0);
 }
 
+TEST(Support, ZeroLiftKeepsAModelRaisedByHand)
+{
+    // One model printed from the plate, another raised in Transform and put on supports (lift 0).
+    Fixture f;
+    core::SupportPlate plate;
+    plate.lift = 0.0;
+    f.scene.setSupportPlate(plate);
+    const auto id = f.scene.add(f.sphere, "s", core::ModelUnit::Millimeter, 5);
+    core::Placement raised = f.scene.objects()[0].placement;
+    raised.keepOnPlate = false;
+    raised.elevation = 10.0;
+    ASSERT_TRUE(f.scene.setPlacement(id, raised));
+    ASSERT_TRUE(f.scene.addSupport(id, f.supportAt({0.3, 0.2, -50}, {0, 0, 1})));
+    EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 10.0) << "not pressed onto the plate";
+    plate.raftThickness = 2.0; // another plate setting: still where it is
+    f.scene.setSupportPlate(plate);
+    EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 10.0);
+    plate.lift = 2.0;
+    f.scene.setSupportPlate(plate);
+    EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 4.0);
+    plate.lift = 0.0; // from a lift back to 0: on the plate
+    f.scene.setSupportPlate(plate);
+    EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 0.0);
+}
+
 TEST(Support, FirstSupportLiftsAndUndoRemoves)
 {
     Fixture f;
@@ -1071,6 +1096,37 @@ TEST(SupportPlacement, PadKeepsTheRaftGapFromAModelOnThePlate)
         << " onModel " << far.built.onModel << " trunk top z " << far.built.trunkTop.z;    // The refusal tells the most gap this contact allows: more than the 1 mm that worked, less than 5.
     EXPECT_GT(far.bestPadGap, 1.0);
     EXPECT_LT(far.bestPadGap, 5.0);
+}
+
+TEST(SupportPlacement, ZeroLiftModelRaisedByHandTakesSupportsAtItsBottom)
+{
+    // isco_adapter "cap and lock": lift 0 for a model printed from the plate, the other one raised in Transform.
+    Fixture f;
+    core::SupportPlate plate;
+    plate.lift = 0;
+    plate.raftMerged = false;
+    plate.raftThickness = 1;
+    plate.raftGap = 1.5;
+    f.scene.setSupportPlate(plate);
+    const auto id = f.scene.add(f.sphere, "cover", core::ModelUnit::Millimeter, 5);
+    core::Placement raised = f.scene.objects()[0].placement;
+    raised.keepOnPlate = false;
+    raised.elevation = 8.0;
+    ASSERT_TRUE(f.scene.setPlacement(id, raised));
+    auto all = f.placed();
+    const auto outline = core::raftLayerOutline(all, plate);
+    EXPECT_TRUE(outline.empty()) << "a raised model has no section in the raft layers";
+    const core::Boundsd b = core::transformedBounds(f.sphere->positions(), all[0].linear);
+    const core::Vec2d center{(b.min.x + b.max.x) * 0.5 + all[0].translation.x,
+                             (b.min.y + b.max.y) * 0.5 + all[0].translation.y};
+    const core::Support s = f.supportAt({center.x + 0.3, center.y + 0.2, -50}, {0, 0, 1}); // the lowest point
+    core::PlacementRules rules;
+    rules.outline = &outline;
+    const auto r = core::placeSupport(s, all[0], all, plate, rules);
+    EXPECT_EQ(r.built.problem, core::SupportProblem::None);
+    EXPECT_EQ(r.status, core::PlacementResult::Status::Ok);
+    ASSERT_TRUE(f.scene.addSupport(id, r.support));
+    EXPECT_DOUBLE_EQ(f.scene.objects()[0].placement.elevation, 8.0);
 }
 
 // Square tube with a thin wall (outer half-width `o`, inner `i`, height `h`), open at both ends, on the plate.

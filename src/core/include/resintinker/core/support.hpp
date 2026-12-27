@@ -8,8 +8,10 @@
 #include "resintinker/core/math.hpp"
 #include "resintinker/core/mathd.hpp"
 #include "resintinker/core/mesh.hpp"
+#include "resintinker/core/placement.hpp"
 #include "resintinker/core/printer.hpp" // FieldError
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -142,6 +144,12 @@ struct SupportPlate
     [[nodiscard]] bool modelOnPlate() const { return lift <= 0.0; }
     // Elevation of a model's lowest point for supported models.
     [[nodiscard]] double modelElevation() const { return modelOnPlate() ? 0.0 : raftTop() + lift; }
+    // Elevation of this supported model: raft top + lift, or with lift 0 where the model already is (on the plate
+    // or raised by hand in Transform, e.g. one model on supports next to one printed from the plate), never sunk.
+    [[nodiscard]] double modelElevation(const Placement& p) const
+    {
+        return modelOnPlate() ? std::max(0.0, p.effectiveElevation()) : raftTop() + lift;
+    }
     void clamp();
     bool operator==(const SupportPlate&) const = default;
 };

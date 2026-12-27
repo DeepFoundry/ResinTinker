@@ -812,8 +812,8 @@ void SupportController::click(core::Vec3d origin, core::Vec3d dir, bool ctrl)
     core::PlacedObject& self = objects[surface->objectIndex];
     if (!obj.supports || obj.supports->supports.empty()) {
         core::SceneObject lifted = obj;
+        lifted.placement.elevation = m_scene->scene().plate().modelElevation(obj.placement);
         lifted.placement.keepOnPlate = false;
-        lifted.placement.elevation = m_scene->scene().plate().modelElevation();
         const core::WorldTransform w = m_scene->worldTransform(lifted);
         self.linear = w.linear;
         self.translation = w.translation;

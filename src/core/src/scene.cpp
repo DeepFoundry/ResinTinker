@@ -106,12 +106,15 @@ std::string freePlateName(const std::vector<Plate>& plates)
     return "Plate " + std::to_string(highest + 1);
 }
 
-void applyLift(Plate& plate)
+// Puts supported models at the plate's lift. With lift 0 they keep their height, unless `dropToPlate` (the lift
+// was just set to 0 from a lift above the raft): then they stand on the plate.
+void applyLift(Plate& plate, bool dropToPlate = false)
 {
     for (SceneObject& o : plate.objects) {
         if (o.supports && !o.supports->supports.empty()) {
+            const double z = dropToPlate ? 0.0 : plate.settings.modelElevation(o.placement);
             o.placement.keepOnPlate = false;
-            o.placement.elevation = plate.settings.modelElevation();
+            o.placement.elevation = z;
         }
     }
 }
@@ -222,6 +225,7 @@ PlateId Scene::moveToPlate(const std::vector<ObjectId>& ids, PlateId target)
     }
     // From any plate but the target (models of inactive plates are dragged in the Plates list too).
     std::vector<SceneObject> moved;
+    std::vector<bool> fromLifted; // came from a plate with a lift above the raft
     for (Plate& plate : next.plates) {
         if (plate.id == target) {
             continue;
@@ -230,6 +234,7 @@ PlateId Scene::moveToPlate(const std::vector<ObjectId>& ids, PlateId target)
         for (auto it = from.begin(); it != from.end();) {
             if (std::find(ids.begin(), ids.end(), it->id) != ids.end()) {
                 moved.push_back(std::move(*it));
+                fromLifted.push_back(!plate.settings.modelOnPlate());
                 it = from.erase(it);
             } else {
                 ++it;
@@ -240,10 +245,18 @@ PlateId Scene::moveToPlate(const std::vector<ObjectId>& ids, PlateId target)
         return 0;
     }
     Plate& to = next.plates[static_cast<std::size_t>(ti)];
-    for (SceneObject& o : moved) {
+    for (std::size_t i = 0; i < moved.size(); ++i) {
+        SceneObject& o = moved[i];
+        if (o.supports && !o.supports->supports.empty()) {
+            // The target's lift; onto a lift-0 plate a model lifted by its old plate's lift stands on the plate,
+            // one raised by hand stays where it is.
+            const bool drop = to.settings.modelOnPlate() && fromLifted[i];
+            const double z = drop ? 0.0 : to.settings.modelElevation(o.placement);
+            o.placement.keepOnPlate = false;
+            o.placement.elevation = z;
+        }
         to.objects.push_back(std::move(o));
     }
-    applyLift(to);
     commit(std::move(next));
     return target;
 }
@@ -543,8 +556,9 @@ std::optional<SupportId> Scene::addSupport(ObjectId id, Support support)
     auto set = o.supports ? std::make_shared<SupportSet>(*o.supports) : std::make_shared<SupportSet>();
     if (set->supports.empty()) {
         set->changedAfterSupports = false;
+        const double z = next.activePlate().settings.modelElevation(o.placement);
         o.placement.keepOnPlate = false;
-        o.placement.elevation = next.activePlate().settings.modelElevation();
+        o.placement.elevation = z;
     }
     support.id = set->nextId++;
     set->supports.push_back(support);
@@ -661,8 +675,9 @@ void Scene::setSupportPlate(SupportPlate plate)
 {
     plate.clamp();
     SceneState next = m_history.current();
+    const bool dropped = plate.modelOnPlate() && !next.activePlate().settings.modelOnPlate();
     next.activePlate().settings = plate;
-    applyLift(next.activePlate());
+    applyLift(next.activePlate(), dropped);
     if (!(next == m_history.current())) {
         commit(std::move(next));
     }

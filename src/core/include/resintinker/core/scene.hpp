@@ -190,7 +190,8 @@ public:
     // Row arrangement of all objects (D4).
     void arrange(double spacing);
 
-    // Supports (one history step each). The first support of a model lifts it to plate().modelElevation().
+    // Supports (one history step each). The first support of a model lifts it to plate().modelElevation(placement)
+    // (with lift 0 it stays where it is).
     [[nodiscard]] const SupportPlate& plate() const { return state().activePlate().settings; }
     std::optional<SupportId> addSupport(ObjectId id, Support support);
     std::size_t removeSupports(const std::vector<std::pair<ObjectId, SupportId>>& ids);
