@@ -439,6 +439,51 @@ TEST(SizeCompensation, ElephantFootOnBottomLayersOnly)
     EXPECT_EQ(res->layers[2].minX(), 450);
 }
 
+TEST(SizeCompensation, OverlappingSolidsShrinkAsOne)
+{
+    // Raft pads of neighbouring supports overlap: shrinking (elephant foot, negative XY) must not cut seams
+    // along the parts of their outlines that lie inside the other pad.
+    auto twoBoxes = [](bool merged) {
+        SliceInput in = smallScreen(1.0, 4);
+        in.elephantFootMm = 0.5;
+        in.bottomLayers = 2;
+        if (merged) {
+            add(in, share(test::makeBox({-5, -3, 0}, {7, 3, 5})));
+        } else {
+            add(in, share(test::makeBox({-5, -3, 0}, {3, 3, 5})));
+            add(in, share(test::makeBox({-1, -3, 0}, {7, 3, 5}))); // overlaps the first by 4 mm
+        }
+        return in;
+    };
+    const auto split = core::slice(twoBoxes(false));
+    const auto one = core::slice(twoBoxes(true));
+    ASSERT_TRUE(split && one);
+    std::vector<std::uint8_t> a(1000 * 1000), b(1000 * 1000);
+    for (std::size_t i = 0; i < 3; ++i) {
+        split->layers[i].decode(a);
+        one->layers[i].decode(b);
+        int differing = 0;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            differing += std::abs(int(a[k]) - int(b[k])) > 64 ? 1 : 0;
+        }
+        EXPECT_LE(differing, 8) << "layer " << i; // only where the outer corners meet the seam end
+        EXPECT_EQ(split->layers[i].pixel(500 + 10, 500), 255) << "layer " << i << ": seam at x = -1"; // inside both
+        EXPECT_EQ(split->layers[i].pixel(500 + 30, 500), 255) << "layer " << i << ": seam at x = 3";
+    }
+    EXPECT_NEAR(split->layerAreaMm2(0), one->layerAreaMm2(0), 0.05);
+}
+
+TEST(SizeCompensation, ShrinksAThinStripFromBothSides)
+{
+    // A 1.2 mm strip loses 0.5 mm on each side: the classification sees outside on both sides of each edge.
+    SliceInput in = smallScreen(1.0, 4);
+    in.xyCompensationMm = -0.5;
+    add(in, share(test::makeBox({-5, -0.6f, 0}, {5, 0.6f, 5})));
+    const auto r = core::slice(in);
+    ASSERT_TRUE(r);
+    EXPECT_NEAR(r->layerAreaMm2(2), 9.0 * 0.2, 0.1);
+}
+
 TEST(SizeCompensation, ZeroLeavesLayersUnchanged)
 {
     SliceInput plain = blockWithHole(0);
@@ -467,8 +512,15 @@ TEST(SlicerPerf, OneMillionTrianglesWithCompensation)
     const double ratio = comp->seconds / plain->seconds;
     std::printf("[ perf ] slice with size compensation: %.2f s vs %.2f s without (×%.2f)\n", comp->seconds,
                 plain->seconds, ratio);
+    // Shrinking on every layer also classifies each outline piece against the layer (boundary or inside).
+    in.xyCompensationMm = -0.05;
+    const auto shrink = core::slice(in);
+    ASSERT_TRUE(shrink);
+    const double shrinkRatio = shrink->seconds / plain->seconds;
+    std::printf("[ perf ] slice shrinking every layer: %.2f s (×%.2f)\n", shrink->seconds, shrinkRatio);
     if (!resintinker::test::onCi()) {
         EXPECT_LE(ratio, 2.5);
+        EXPECT_LE(shrinkRatio, 3.0);
     }
 }
 
