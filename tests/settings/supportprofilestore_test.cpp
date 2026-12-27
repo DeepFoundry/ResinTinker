@@ -53,9 +53,13 @@ TEST(SupportProfileStore, MissingTreeFieldsGetMediumValues)
     EXPECT_DOUBLE_EQ(p.params.stemDiameter, 0.9);
     EXPECT_DOUBLE_EQ(p.params.branchDiameter, core::mediumSupports().params.branchDiameter);
     EXPECT_DOUBLE_EQ(p.params.maxBranchAngle, core::mediumSupports().params.maxBranchAngle);
+    EXPECT_EQ(p.params.contactShape, core::ContactShape::Flat);
     // Round trip keeps the new fields.
     p.params.branchDiameter = 0.55;
     p.params.maxBranchAngle = 35;
+    p.params.contactShape = core::ContactShape::Sphere;
+    p.params.penetration = 0.1;
+    EXPECT_TRUE(SupportProfileStore::toJson(p).contains("\"contactShape\": \"sphere\""));
     core::SupportProfile back;
     ASSERT_TRUE(SupportProfileStore::fromJson(SupportProfileStore::toJson(p), back, &error));
     EXPECT_EQ(back.params, p.params);

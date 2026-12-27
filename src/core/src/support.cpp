@@ -234,6 +234,20 @@ std::vector<Vec2d> offsetHull(const std::vector<Vec2d>& hull, double r)
     return out;
 }
 
+// A tip from the contact on the model to the cone end `end` (radius rEnd): a flat disc of radius rc sunk by the
+// penetration, or a ball of radius rc sunk by the penetration with the cone starting from its center.
+void tipCone(Builder& to, const SupportParams& p, Vec3d contact, double rc, Vec3d end, double rEnd)
+{
+    const Vec3d d = normalize(end - contact);
+    if (p.contactShape == ContactShape::Sphere) {
+        const Vec3d c = contact + d * (rc - p.penetration);
+        to.sphere(c, rc);
+        to.frustum(c, rc * 0.6, end, rEnd);
+        return;
+    }
+    to.frustum(contact - d * p.penetration, rc, end, rEnd);
+}
+
 Vec3d toD(Vec3 v)
 {
     return {v.x, v.y, v.z};
@@ -249,8 +263,7 @@ void emitSupport(Builder& tips, Builder& b, Builder& steep, const BuiltSupport& 
     const double rs = s.stemRadius;
     const double rc = s.contactRadius;
     auto tip = [&](Vec3d contact, Vec3d end, double r, Builder& to) {
-        const Vec3d d = normalize(end - contact);
-        to.frustum(contact - d * p.penetration, rc, end, r);
+        tipCone(to, p, contact, rc, end, r);
         to.sphere(end, r);
     };
     tip(s.contactA, s.tipA, rs, s.tipSteep ? steep : tips);
@@ -290,6 +303,9 @@ std::string SupportParams::validate() const
     }
     if (!inRange(penetration, 0.0, 5.0)) {
         return "penetration out of range";
+    }
+    if (contactShape == ContactShape::Sphere && penetration >= contactDiameter * 0.5) {
+        return "penetration must be less than the contact radius for a sphere";
     }
     if (!inRange(tipLength, 0.1, kMaxLength)) {
         return "tip length out of range";
@@ -349,6 +365,16 @@ const std::vector<SupportField>& supportFields()
     return fields;
 }
 
+const char* contactShapeName(ContactShape shape)
+{
+    return shape == ContactShape::Sphere ? "sphere" : "flat";
+}
+
+ContactShape contactShapeFromName(std::string_view name)
+{
+    return name == "sphere" ? ContactShape::Sphere : ContactShape::Flat;
+}
+
 std::vector<FieldError> SupportProfile::validate() const
 {
     std::vector<FieldError> errors;
@@ -364,6 +390,9 @@ std::vector<FieldError> SupportProfile::validate() const
     }
     if (params.baseDiameter < params.stemDiameter) {
         errors.push_back({"baseDiameter", "must be at least the stem diameter"});
+    }
+    if (params.contactShape == ContactShape::Sphere && params.penetration >= params.contactDiameter * 0.5) {
+        errors.push_back({"penetration", "must be less than the contact radius for a sphere"});
     }
     return errors;
 }
@@ -678,14 +707,14 @@ SupportGeometry buildSupportChunk(const PlacedObject& self, const std::vector<Pl
             // Still show where it is: the tip(s) only.
             Builder& out = bi;
             const double r = s.params.stemDiameter * 0.5;
-            out.frustum(b.contactA, s.params.contactDiameter * 0.5, b.tipA, r);
+            tipCone(out, s.params, b.contactA, s.params.contactDiameter * 0.5, b.tipA, r);
             out.sphere(b.tipA, r);
             if (s.kind == SupportKind::Bridge) {
-                out.frustum(b.contactB, s.params.contactDiameter * 0.5, b.tipB, r);
+                tipCone(out, s.params, b.contactB, s.params.contactDiameter * 0.5, b.tipB, r);
                 out.frustum(b.tipA, r, b.tipB, r);
             }
             for (const BuiltSupport::Branch& x : b.branches) {
-                out.frustum(x.contact, s.params.contactDiameter * 0.5, x.end, b.branchRadius);
+                tipCone(out, s.params, x.contact, s.params.contactDiameter * 0.5, x.end, b.branchRadius);
                 out.frustum(x.end, b.branchRadius, x.node, b.branchRadius);
             }
         } else {
@@ -799,9 +828,37 @@ std::vector<BracePair> planBraces(const std::vector<Support>& supports, const st
     }
     struct Candidate
     {
+        int bays;
         double distance;
         SupportId a, b;
         std::size_t i, j;
+        double lo, h, diameter;
+    };
+    // Bays of a pair (0: not braced): the common span divided into bays no longer than the smaller maximum
+    // unbraced length, made taller when the diagonals would be flatter than the smaller maximum angle.
+    const auto planPair = [&](std::size_t i, std::size_t j, double distance) -> Candidate {
+        const SupportParams& pi = supports[trunks[i].index].params;
+        const SupportParams& pj = supports[trunks[j].index].params;
+        const SupportId a = supports[trunks[i].index].id, b = supports[trunks[j].index].id;
+        Candidate c{0, distance, std::min(a, b), std::max(a, b), i, j, 0, 0, 0};
+        c.diameter = std::min(pi.braceDiameter, pj.braceDiameter);
+        const double maxBay = std::min(pi.braceMaxUnbraced, pj.braceMaxUnbraced);
+        c.lo = std::max(trunks[i].bottom, trunks[j].bottom);
+        const double span = std::min(trunks[i].top, trunks[j].top) - c.diameter - c.lo;
+        if (span <= maxBay) {
+            return c; // short trunks: no braces, no link used
+        }
+        int bays = static_cast<int>(std::ceil(span / maxBay - 1e-9));
+        const double maxAngle = std::min(pi.braceMaxAngle, pj.braceMaxAngle) * std::numbers::pi / 180.0;
+        const double minBay = distance / std::tan(maxAngle);
+        if (span / bays < minBay - 1e-9) {
+            bays = static_cast<int>(std::floor(span / minBay + 1e-9));
+        }
+        if (bays >= 1) {
+            c.bays = bays;
+            c.h = span / bays;
+        }
+        return c;
     };
     std::vector<Candidate> candidates;
     for (std::size_t i = 0; i < trunks.size(); ++i) {
@@ -820,15 +877,17 @@ std::vector<BracePair> planBraces(const std::vector<Support>& supports, const st
                     const SupportParams& pj = supports[trunks[j].index].params;
                     const double d = std::hypot(trunks[i].xy.x - trunks[j].xy.x, trunks[i].xy.y - trunks[j].xy.y);
                     if (d > 1e-6 && d <= std::min(pi.braceMaxDistance, pj.braceMaxDistance)) {
-                        SupportId a = supports[trunks[i].index].id, b = supports[trunks[j].index].id;
-                        candidates.push_back({d, std::min(a, b), std::max(a, b), i, j});
+                        if (const Candidate c = planPair(i, j, d); c.bays > 0) {
+                            candidates.push_back(c);
+                        }
                     }
                 }
             }
         }
     }
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& x, const Candidate& y) {
-        return std::tie(x.distance, x.a, x.b) < std::tie(y.distance, y.a, y.b);
+        // Long pairs first (more bays), so the links of a trunk go to its tallest neighbours; then nearest first.
+        return std::tie(y.bays, x.distance, x.a, x.b) < std::tie(x.bays, y.distance, y.a, y.b);
     });
     // World bounds of the models: diagonals outside them need no ray cast.
     std::vector<std::pair<Vec3d, Vec3d>> boxes;
@@ -862,29 +921,9 @@ std::vector<BracePair> planBraces(const std::vector<Support>& supports, const st
         if (ti.links >= ti.maxLinks || tj.links >= tj.maxLinks) {
             continue;
         }
-        const SupportParams& pi = supports[ti.index].params;
-        const SupportParams& pj = supports[tj.index].params;
-        const double diameter = std::min(pi.braceDiameter, pj.braceDiameter);
-        const double maxBay = std::min(pi.braceMaxUnbraced, pj.braceMaxUnbraced);
-        const double lo = std::max(ti.bottom, tj.bottom);
-        const double hi = std::min(ti.top, tj.top) - diameter;
-        const double span = hi - lo;
-        if (span <= maxBay) {
-            continue; // short trunks: no braces, no link used
-        }
-        int bays = static_cast<int>(std::ceil(span / maxBay - 1e-9));
-        // Diagonals no flatter than the smaller maximum angle: taller bays when needed (the angle wins over the
-        // unbraced length); a pair whose whole span is too short for one bay is not braced.
-        const double maxAngle = std::min(pi.braceMaxAngle, pj.braceMaxAngle) * std::numbers::pi / 180.0;
-        const double minBay = c.distance / std::tan(maxAngle);
-        if (span / bays < minBay - 1e-9) {
-            bays = static_cast<int>(std::floor(span / minBay + 1e-9));
-            if (bays < 1) {
-                continue;
-            }
-        }
-        const double h = span / bays;
-        BracePair pair{c.a, c.b, bays, diameter * 0.5, {}};
+        const int bays = c.bays;
+        const double lo = c.lo, h = c.h;
+        BracePair pair{c.a, c.b, bays, c.diameter * 0.5, {}};
         for (int k = 0; k < bays; ++k) {
             const double z0 = lo + h * k, z1 = z0 + h;
             for (const auto& [p0, p1] : {std::pair<Vec3d, Vec3d>{{ti.xy.x, ti.xy.y, z0}, {tj.xy.x, tj.xy.y, z1}},
@@ -958,8 +997,7 @@ Mesh buildTipPreview(Vec3d contact, Vec3d normal, const SupportParams& params)
     std::vector<float> out;
     Builder b(out);
     const Vec3d end = contact + normalize(normal) * params.tipLength;
-    b.frustum(contact - normalize(normal) * params.penetration, params.contactDiameter * 0.5, end,
-              params.stemDiameter * 0.5);
+    tipCone(b, params, contact, params.contactDiameter * 0.5, end, params.stemDiameter * 0.5);
     b.sphere(end, params.stemDiameter * 0.5);
     return Mesh(std::move(out));
 }
@@ -971,7 +1009,7 @@ Mesh buildBranchPreview(Vec3d contact, Vec3d normal, Vec3d node, const SupportPa
     const Vec3d n = normalize(normal);
     const Vec3d end = contact + n * params.tipLength;
     const double r = params.branchDiameter * 0.5;
-    b.frustum(contact - n * params.penetration, params.contactDiameter * 0.5, end, r);
+    tipCone(b, params, contact, params.contactDiameter * 0.5, end, r);
     b.sphere(end, r);
     b.frustum(end, r, node, r);
     return Mesh(std::move(out));

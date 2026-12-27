@@ -34,6 +34,7 @@ struct ViewSettings
     bool cursorSection = true;   // section outline and area at the hovered height
     bool mouseCamera = true;      // Camera block: the mouse moves the camera (drags, double-click orbit center)
     bool spaceMouseCamera = true; // Camera block: the SpaceMouse moves the camera
+    bool supportLiveEdit = false; // Supports: profile edits apply to the selected supports at once (ui/supportLiveEdit)
     bool avoidCrossing = true;    // Place tool: move or flag supports crossing others (ui/supportAvoidCrossing)
     // Collapsed sections of the Supports panel ("tip", "stem", "base", "bracing", "raft"); stored as
     // ui/supportCollapsed.

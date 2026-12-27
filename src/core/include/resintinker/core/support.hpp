@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -26,9 +27,17 @@ namespace resintinker::core {
 class Bvh;
 struct SceneObject;
 
+// Shape of a tip's contact with the model.
+enum class ContactShape
+{
+    Flat,   // disc of the contact diameter sunk by the penetration
+    Sphere, // ball of the contact diameter sunk by the penetration; breaks off at a small patch, no crater
+};
+
 struct SupportParams
 {
-    double contactDiameter = 0.35; // mm, contact disc on the model
+    ContactShape contactShape = ContactShape::Flat;
+    double contactDiameter = 0.35; // mm, contact disc (or ball) on the model
     double penetration = 0.2;      // mm, how deep the contact sinks into the model
     double tipLength = 2.0;        // mm, cone from the contact to the stem
     double stemDiameter = 1.0;     // mm
@@ -75,6 +84,9 @@ struct SupportField
     const char* group; // panel section: "tip", "stem", "base", "bracing"
 };
 const std::vector<SupportField>& supportFields();
+// JSON/QML name of a contact shape ("flat", "sphere") and back (unknown → Flat).
+const char* contactShapeName(ContactShape shape);
+ContactShape contactShapeFromName(std::string_view name);
 
 struct SupportTip
 {

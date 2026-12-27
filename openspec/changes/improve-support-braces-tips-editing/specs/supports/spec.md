@@ -53,7 +53,8 @@ angle 45°; bracing 10 mm distance, 10 mm length, 2 braces for Light and Medium,
 brace angle 45°). The user
 SHALL be able to edit values on the fly (used for new supports and branches), save to a user profile, save as a new
 profile, delete user profiles, and **export a profile to a JSON file and import profiles from such files**. The contact shape SHALL be Flat in the built-in profiles. With the Sphere shape the penetration SHALL be less than
-the contact radius, else the value is refused with that reason. Every option SHALL have a tooltip. Placed
+the contact radius, else the value is refused with that reason; switching to Sphere with a deeper penetration SHALL
+set it to half the contact radius. Every option SHALL have a tooltip. Placed
 supports SHALL keep the values they were created with; a new branch SHALL use the values of its support.
 
 #### Scenario: Export and import
@@ -77,15 +78,25 @@ supports SHALL keep the values they were created with; a new branch SHALL use th
 - **WHEN** the contact shape is Sphere, the contact diameter 0.4 mm and the user enters a penetration of 0.25 mm
 - **THEN** the value is refused with the reason that it must be less than the contact radius
 
+#### Scenario: Switching Medium to Sphere
+- **WHEN** the profile is Medium (contact 0.35 mm, penetration 0.2 mm) and the user picks the Sphere shape
+- **THEN** the penetration becomes 0.09 mm and the values are valid
+
 ### Requirement: Apply profile to selected supports
 The profile section SHALL have an "Apply to selected" button, enabled while supports are selected, that sets the
 current profile values (including unsaved edits) on all selected supports as one undo step. Editing profile fields
 SHALL NOT change placed supports, unless **Live edit** is on.
-A **Live edit** checkbox next to the button (off by default, remembered across restarts, with a tooltip) SHALL, while
-on, apply the current profile values to the selected supports after every committed field change (Enter, leaving
-the field, the arrows, the contact shape selector) and after a profile switch, each as one undo step; text typed but
-not committed SHALL NOT change them, and selecting supports SHALL NOT change them. While it is on, "Apply to selected"
-SHALL be disabled.
+A **Live edit** checkbox next to the button (off by default, remembered across restarts, with a tooltip) SHALL:
+- when turned on with supports selected, apply the current profile values to them, like "Apply to selected";
+- while on and supports are selected, show the selected supports' values in the profile fields and the contact shape
+  selector instead of the profile; a value that differs among them SHALL be shown empty ("—");
+- while on, apply a committed field change (Enter, leaving the field, the arrows, the contact shape selector) to
+  every selected support, changing only that field, as one undo step; a profile switch SHALL apply the whole profile
+  to them; a change that would make a support invalid SHALL be refused with the reason;
+- keep the profile for new supports unchanged meanwhile; it SHALL be shown again when nothing is selected or Live
+  edit is off.
+Text typed but not committed SHALL NOT change supports, and selecting supports SHALL NOT change them. While Live edit
+is on, "Apply to selected" SHALL be disabled.
 
 #### Scenario: Thicker stems for a group
 - **WHEN** the user selects four supports, switches the profile to Heavy and clicks "Apply to selected"
@@ -94,7 +105,23 @@ SHALL be disabled.
 #### Scenario: Live edit
 - **WHEN** live edit is on, three supports are selected and the user sets the stem diameter to 1.2 mm and presses
   Enter
-- **THEN** the three supports get the 1.2 mm stem at once, the others keep theirs, and one undo restores them
+- **THEN** the three supports get the 1.2 mm stem at once, their other values and the other supports are kept, and
+  one undo restores them
+
+#### Scenario: Turning live edit on applies the panel
+- **WHEN** the profile's contact shape is Sphere, a support with a flat contact is selected and the user turns live
+  edit on
+- **THEN** the support gets the profile values, a sphere contact included
+
+#### Scenario: Selection shown in the panel
+- **WHEN** live edit is on and the user selects a support with a flat contact and one with a sphere contact, both with
+  a 1.0 mm stem
+- **THEN** the contact shape selector shows "—", the stem diameter shows 1.0 mm, and picking Sphere makes both
+  spheres
+
+#### Scenario: Profile comes back
+- **WHEN** live edit is on, the user edits the selected supports and then clears the selection
+- **THEN** the panel shows the profile for new supports with its values from before the selection
 
 #### Scenario: Live edit waits for the value
 - **WHEN** live edit is on and the user types "1." into the stem diameter without pressing Enter
@@ -144,6 +171,6 @@ support.
 - **THEN** the braces are rebuilt at once and undo brings the previous braces back
 
 #### Scenario: Tall neighbour first
-- **WHEN** a column with a maximum of 1 brace stands 4 mm from a short column (common span for one bay) and 7 mm
+- **WHEN** a column with a maximum of 1 brace stands 4 mm from a short column (common span for two bays) and 7 mm
   from a tall column (common span for three bays)
 - **THEN** it is braced to the tall column

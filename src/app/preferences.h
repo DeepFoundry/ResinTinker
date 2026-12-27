@@ -86,6 +86,7 @@ class Preferences : public QObject
     Q_PROPERTY(bool mouseCamera READ mouseCamera WRITE setMouseCamera NOTIFY viewChanged)
     Q_PROPERTY(bool spaceMouseCamera READ spaceMouseCamera WRITE setSpaceMouseCamera NOTIFY viewChanged)
     Q_PROPERTY(bool supportAvoidCrossing READ supportAvoidCrossing WRITE setSupportAvoidCrossing NOTIFY viewChanged)
+    Q_PROPERTY(bool supportLiveEdit READ supportLiveEdit WRITE setSupportLiveEdit NOTIFY viewChanged)
     Q_PROPERTY(
         int viewIslandMinPixels READ viewIslandMinPixels WRITE setViewIslandMinPixels NOTIFY viewChanged)
     // True when the current values differ from the last applied (saved) ones.
@@ -144,6 +145,8 @@ public:
     void setSpaceMouseCamera(bool v);
     bool supportAvoidCrossing() const { return m_view.avoidCrossing; }
     void setSupportAvoidCrossing(bool v);
+    bool supportLiveEdit() const { return m_view.supportLiveEdit; }
+    void setSupportLiveEdit(bool v);
     int viewIslandMinPixels() const { return m_view.islandMinPixels; }
     void setViewOverhangs(bool v);
     void setViewOverhangAngle(double v);

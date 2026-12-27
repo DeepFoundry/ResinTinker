@@ -22,18 +22,22 @@ supports' own values in the panel; changing how braces are drawn.
   (needs a tuning constant, harder to predict); tallest trunk first (ignores the partner's height).
 - **Sphere contact:** a ball of radius r = contact diameter / 2 whose center is at `contact + n·(r − penetration)`,
   so it sinks by the penetration; the tip cone runs from the ball center (radius r·0.6) to the cone end. Validation:
-  with Sphere, penetration < r ("Penetration must be less than the contact radius for a sphere"). The ball is part
+  with Sphere, penetration < r ("Penetration must be less than the contact radius for a sphere"); picking Sphere
+with a deeper penetration sets it to r / 2 (Light and Medium have 0.2 mm, deeper than their radius). The ball is part
   of the tip for picking, drawing, slicing and the "overlapping contacts" trimming (the trimming keeps the ball). The
   tip preview under the cursor shows the ball too. Mesh: a UV sphere of 8×12 segments (low count, many supports).
 - **Storage:** `SupportParams::contactShape` (enum Flat/Sphere), JSON `"contactShape": "sphere"` written only when
   not flat; profiles and projects without it read as Flat; no project format version change (older builds ignore it
   and build a flat contact).
-- **Live edit:** a checkbox "Live edit" next to "Apply to selected", stored in `supports/liveEdit` (off by default).
-  When on and supports are selected, `SupportController` applies the effective profile values after each committed
-  field change (Enter, focus out, spin arrows, shape selector) and after a profile switch, as one undo step each;
-  "Apply to selected" is disabled with its tooltip saying live edit is on. Selecting supports never changes them.
-  Each change rebuilds only the selected supports' chunks, as Apply does now. Typing without committing does nothing
-  (same as slicing fields), so a half-typed value never reaches the supports.
+- **Live edit:** a checkbox "Live edit" next to "Apply to selected", stored in `ui/supportLiveEdit` (off by default).
+  Turning it on with a selection applies the panel like Apply. While it is on with a selection
+  (`SupportController::editingSelection`), `values()` comes from the selected supports (a field that differs is NaN,
+  the shape ""; `NumberField` shows NaN as an empty field with a "—" placeholder, the arrows do nothing), and
+  `setField`/`setContactShape` change only that field on every selected support (one `setSupports` step; refused
+  with a message if a result is invalid); a profile switch applies the whole profile. The profile (`m_effective`)
+  stays untouched and is shown again when the selection is cleared or Live edit is off. Chosen over always showing
+  the selection (user, 2026-12-28): without Live edit the panel stays the profile for new supports. Typing without
+  committing does nothing (same as slicing fields).
 
 ## Risks / Trade-offs
 

@@ -13,8 +13,10 @@ Three support issues from printing with 0.1.0-alpha.7:
   distance. "Max braces per trunk" is spent on the tallest neighbours first.
 - **Contact shape** in the Tip section: **Flat** (today's disc, the default) or **Sphere** (a ball of the contact
   diameter sunk by the penetration, the tip cone starting from it). Stored per support, in profiles and projects.
-- **Live edit** checkbox next to "Apply to selected": while it is on, every committed profile field change, and a
-  profile switch, applies to the selected supports at once, one undo step per change. The setting is remembered.
+- **Live edit** checkbox next to "Apply to selected": turning it on applies the panel to the selected supports;
+  while it is on, the panel shows the selected supports (values that differ are empty) and every committed field
+  change goes to all of them (only that field), a profile switch applies the whole profile; one undo step per
+  change. The profile for new supports comes back when nothing is selected. The setting is remembered.
 - Every new option has a tooltip.
 
 ## Capabilities

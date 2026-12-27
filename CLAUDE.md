@@ -105,7 +105,7 @@ Development options of the app (also usable for automated checks):
   the face down keeping X/Y, one undo, Esc changes nothing and keeps the selection), Lay flat on two models (one undo),
   sinking (−2 mm, no volume warning, note, Z limit = height − one layer), no vertex upload; exit 0/1.
 - `--self-test-support-editing <png>`: automatic island check (quiet period, sphere bottom island, supported, jump,
-  min size, off), Apply to selected + undo, tip drag (one undo step, cancel), G move with Enter/Esc, overhang tint
+  min size, off), Apply to selected + undo, Live edit (one undo per change, typing alone, profile switch, Sphere), tip drag (one undo step, cancel), G move with Enter/Esc, overhang tint
   by pixels from below; exit 0/1.
 - `--self-test-tree-supports <png>`: active support, E (too far, bridge, branch angles, one undo step per branch),
   contact drag keeps the trunk, trunk drag keeps the contacts, steep warning, Free edit node drag with clamp, branch
