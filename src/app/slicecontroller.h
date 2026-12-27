@@ -3,6 +3,7 @@
 #include "islandmodel.h"
 #include "resintinker/core/islands.hpp"
 #include "resintinker/core/printstats.hpp"
+#include "resintinker/core/scene.hpp"
 #include "resintinker/core/slicer.hpp"
 
 #include <QObject>
@@ -65,6 +66,14 @@ class SliceController : public QObject
     Q_PROPERTY(IslandModel* islandModel READ islandModel CONSTANT)
     Q_PROPERTY(QList<int> islandLayers READ islandLayers NOTIFY islandsChanged)
     Q_PROPERTY(int pickedIsland READ pickedIsland NOTIFY pickedIslandChanged)
+    // Own lift and speed of the active plate (add-multiple-plates).
+    Q_PROPERTY(bool ownMotion READ ownMotion NOTIFY motionChanged)
+    Q_PROPERTY(QVariantMap motionValues READ motionValues NOTIFY motionChanged)
+    Q_PROPERTY(QStringList motionKeys READ motionKeys CONSTANT)
+    // Export all plates (add-multiple-plates).
+    Q_PROPERTY(bool exportingAll READ exportingAll NOTIFY exportAllChanged)
+    Q_PROPERTY(QString exportAllText READ exportAllText NOTIFY exportAllChanged)
+    Q_PROPERTY(QVariantList exportAllReport READ exportAllReport NOTIFY exportAllChanged)
 
 public:
     SliceController(SceneController* scene, PrinterController* printers, ResinController* resins,
@@ -152,6 +161,31 @@ public:
     // layer (next) or the last one below it (previous).
     Q_INVOKABLE void stepIsland(int direction);
 
+    bool ownMotion() const;
+    QVariantMap motionValues() const;
+    QStringList motionKeys() const;
+    // On: the plate takes the resin's current lift and speed; off: back to the resin's. One undo step.
+    Q_INVOKABLE void setOwnMotion(bool on);
+    // A plate value (mm, mm/s); false when out of range or the plate has no own motion.
+    Q_INVOKABLE bool setMotionField(const QString& key, double value);
+    // The plate value back to the resin's.
+    Q_INVOKABLE void resetMotionField(const QString& key);
+    // Export all plates: one file per plate with models, named as Export… proposes for that plate, sliced and
+    // written one plate after another through the normal slice and export jobs; the active plate is restored.
+    bool exportingAll() const { return m_all.has_value(); }
+    QString exportAllText() const;
+    QVariantList exportAllReport() const { return m_allReport; }
+    // The file names Export all would write into `folder`, and those of them that exist.
+    Q_INVOKABLE QStringList exportAllFiles() const;
+    Q_INVOKABLE QStringList exportAllConflicts(const QUrl& folder) const;
+    Q_INVOKABLE void exportAllPlates(const QUrl& folder);
+    Q_INVOKABLE void cancelExportAll();
+    // The export file name for a plate (first model's base name, plus "_<plate name>" with several plates).
+    QString fileNameFor(const resintinker::core::Plate& plate) const;
+
+    // The resin as the active plate prints it: the effective resin with the plate's own lift and speed.
+    resintinker::core::ResinProfile plateResin() const;
+
 signals:
     void stateChanged();
     void progressChanged();
@@ -165,6 +199,9 @@ signals:
     void exportProgressChanged();
     // Emitted (for tests) when an export ends.
     void exportFinished(bool ok, const QString& path);
+    void exportAllChanged();
+    // Export all ended (also when cancelled); the report is in exportAllReport.
+    void exportAllFinished(bool cancelled);
     // Emitted (for tests) when UVtools was started with a file.
     void uvtoolsStarted(const QString& program, const QString& file);
     void autoChanged();
@@ -173,6 +210,7 @@ signals:
     void islandsDetected(); // tests
     void islandsChanged();
     void pickedIslandChanged();
+    void motionChanged();
     // An island was picked: the preview centres on it.
     void islandPicked(int index);
 
@@ -231,6 +269,22 @@ private:
     QString m_exportMessage;
     bool m_exportError = false;
     bool m_exportForUvtools = false;
+    struct ExportAll
+    {
+        QString folder;
+        std::vector<resintinker::core::PlateId> queue;
+        std::size_t current = 0;
+        bool writing = false;
+        resintinker::core::PlateId original = 0;
+        QStringList warnings;
+    };
+    std::optional<ExportAll> m_all;
+    QVariantList m_allReport;
+    void stepExportAll();
+    void onAllSliced(bool ok);
+    void onAllWritten(bool ok, const QString& path);
+    void finishExportAll(bool cancelled);
+    void reportPlate(bool ok, const QString& file, const QString& message);
     bool m_uvtoolsMissing = false;
     QString m_uvtoolsCacheDir;
     std::optional<LastWrite> m_lastWrite;

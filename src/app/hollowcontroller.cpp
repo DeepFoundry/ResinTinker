@@ -610,7 +610,7 @@ std::optional<HollowController::Pick> HollowController::pickHole(core::Vec3d ori
         return best;
     }
     for (const core::SceneObject& o : m_scene->scene().objects()) {
-        if (!o.hollow || o.hollow->holes.empty()) {
+        if (o.hidden || !o.hollow || o.hollow->holes.empty()) {
             continue;
         }
         const core::WorldTransform w = m_scene->worldTransform(o);
@@ -990,7 +990,7 @@ std::vector<HollowController::DisplayItem> HollowController::displayItems()
     std::vector<DisplayItem> out;
     std::unordered_map<core::ObjectId, Cache> next;
     for (const core::SceneObject& o : m_scene->scene().objects()) {
-        if (!o.hollow || o.hollow->holes.empty()) {
+        if (o.hidden || !o.hollow || o.hollow->holes.empty()) {
             continue;
         }
         const core::WorldTransform w = m_scene->worldTransform(o);

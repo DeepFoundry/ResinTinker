@@ -316,3 +316,209 @@ TEST(Scene, ReplaceAllResetsHistoryAndAddPlacedKeepsPlacement)
     EXPECT_EQ(s.find(z)->placement, q);
     EXPECT_TRUE(s.canUndo());
 }
+
+// add-multiple-plates
+TEST(ScenePlates, AddSwitchRenameRemove)
+{
+    Scene s(kPlate);
+    ASSERT_EQ(s.plates().size(), 1u);
+    EXPECT_EQ(s.plates()[0].name, "Plate 1");
+    const PlateId p1 = s.activePlateId();
+    const ObjectId a = s.add(box(10, 10, 10), "a", ModelUnit::Millimeter, 5);
+
+    const PlateId p2 = s.addPlate();
+    EXPECT_EQ(s.activePlateId(), p2);
+    EXPECT_EQ(s.findPlate(p2)->name, "Plate 2");
+    EXPECT_TRUE(s.objects().empty());
+    EXPECT_EQ(s.find(a), nullptr);
+    const ObjectId b = s.add(box(10, 10, 10), "b", ModelUnit::Millimeter, 5);
+    EXPECT_NE(a, b);
+    s.selectAll();
+    EXPECT_EQ(s.selection(), std::vector<ObjectId>{b});
+
+    // Switching is no history step and clears the selection.
+    ASSERT_TRUE(s.setActivePlate(p1));
+    EXPECT_TRUE(s.selection().empty());
+    EXPECT_EQ(s.objects().size(), 1u);
+    EXPECT_EQ(s.plateOf(b), p2);
+
+    EXPECT_TRUE(s.renamePlate(p2, "Small parts"));
+    EXPECT_FALSE(s.renamePlate(p2, ""));
+    EXPECT_TRUE(s.renameObject(b, "bracket")); // on an inactive plate
+    EXPECT_EQ(s.findPlate(p2)->objects[0].name, "bracket");
+    s.undo();
+    EXPECT_EQ(s.findPlate(p2)->objects[0].name, "b");
+    s.undo();
+    EXPECT_EQ(s.findPlate(p2)->name, "Plate 2");
+
+    EXPECT_TRUE(s.removePlate(p2));
+    EXPECT_EQ(s.plates().size(), 1u);
+    EXPECT_FALSE(s.removePlate(p1)); // the last plate stays
+    s.undo();
+    EXPECT_EQ(s.plates().size(), 2u);
+}
+
+TEST(ScenePlates, HideIsOneStepAndLeavesTheSelection)
+{
+    Scene s(kPlate);
+    const ObjectId a = s.add(box(10, 10, 10), "a", ModelUnit::Millimeter, 5);
+    const ObjectId b = s.add(box(10, 10, 10), "b", ModelUnit::Millimeter, 5);
+    s.selectAll();
+    EXPECT_TRUE(s.setHidden({a}, true));
+    EXPECT_FALSE(s.setHidden({a}, true)); // unchanged: no step
+    EXPECT_TRUE(s.find(a)->hidden);
+    EXPECT_EQ(s.selection(), std::vector<ObjectId>{b});
+    s.selectAll();
+    EXPECT_EQ(s.selection(), std::vector<ObjectId>{b}); // hidden ones are skipped
+    EXPECT_TRUE(s.anyShown());
+    EXPECT_TRUE(s.setHidden({b}, true));
+    EXPECT_FALSE(s.anyShown());
+    s.undo();
+    EXPECT_FALSE(s.find(b)->hidden);
+    s.undo();
+    EXPECT_FALSE(s.find(a)->hidden);
+    s.redo();
+    EXPECT_TRUE(s.find(a)->hidden);
+
+    // Objects of an inactive plate too.
+    s.addPlate();
+    EXPECT_TRUE(s.setHidden({b}, true));
+    EXPECT_TRUE(s.plates()[0].objects[1].hidden);
+}
+
+TEST(ScenePlates, UndoOfAStepOnAnotherPlateSwitchesToIt)
+{
+    Scene s(kPlate);
+    const PlateId p1 = s.activePlateId();
+    const ObjectId a = s.add(box(10, 10, 10), "a", ModelUnit::Millimeter, 5);
+    Placement pl = s.find(a)->placement;
+    pl.position.x += 7;
+    s.setPlacement(a, pl);
+    const PlateId p2 = s.addPlate();
+    s.setActivePlate(p1);
+    s.setActivePlate(p2);
+    EXPECT_TRUE(s.undo()); // undoes adding Plate 2
+    EXPECT_EQ(s.activePlateId(), p1);
+    EXPECT_EQ(s.plates().size(), 1u);
+    s.redo();
+    s.setActivePlate(p2);
+    EXPECT_TRUE(s.undo()); // Plate 2 gone again, back on Plate 1
+    EXPECT_TRUE(s.undo()); // the move, made on Plate 1
+    EXPECT_EQ(s.activePlateId(), p1);
+}
+
+TEST(ScenePlates, SwitchingIsNotAModification)
+{
+    Scene s(kPlate);
+    const PlateId p1 = s.activePlateId();
+    s.addPlate();
+    const SceneState saved = s.state();
+    s.setActivePlate(p1);
+    EXPECT_FALSE(s.state() == saved);
+    EXPECT_TRUE(s.state().sameContent(saved));
+}
+
+TEST(ScenePlates, MoveKeepsPlacementAndTakesTheLift)
+{
+    Scene s(kPlate);
+    SupportPlate lifted = s.plate();
+    lifted.lift = 5;
+    s.setSupportPlate(lifted);
+    const ObjectId a = s.add(box(10, 10, 10), "a", ModelUnit::Millimeter, 5);
+    const ObjectId c = s.add(box(10, 10, 10), "c", ModelUnit::Millimeter, 5);
+    Support sup;
+    sup.a = {{5, 5, 0}, {0, 0, -1}};
+    ASSERT_TRUE(s.addSupport(a, sup));
+    const double elevated = s.find(a)->placement.elevation;
+    EXPECT_GT(elevated, 4.9);
+    const Vec2d pos = s.find(a)->placement.position;
+
+    const PlateId p2 = s.moveToPlate({a}, 0); // new plate with the same settings
+    ASSERT_NE(p2, 0u);
+    EXPECT_EQ(s.objects().size(), 1u);
+    const Plate* plate2 = s.findPlate(p2);
+    ASSERT_EQ(plate2->objects.size(), 1u);
+    EXPECT_EQ(plate2->objects[0].placement.position, pos);
+    EXPECT_DOUBLE_EQ(plate2->objects[0].placement.elevation, elevated);
+
+    s.setActivePlate(p2);
+    SupportPlate onPlate = s.plate();
+    onPlate.lift = 0;
+    s.setSupportPlate(onPlate);
+    EXPECT_DOUBLE_EQ(s.find(a)->placement.elevation, 0.0);
+    s.setActivePlate(s.plates()[0].id);
+    EXPECT_GT(s.plate().lift, 4.9); // Plate 1 kept its lift
+
+    // Moving into a lift-0 plate re-applies the lift.
+    ASSERT_TRUE(s.addSupport(c, sup));
+    EXPECT_EQ(s.moveToPlate({c}, p2), p2);
+    EXPECT_DOUBLE_EQ(s.findPlate(p2)->objects[1].placement.elevation, 0.0);
+    EXPECT_EQ(s.moveToPlate({c}, p2), 0u); // nothing left to move
+
+    // From an inactive plate onto the active one (drag in the Plates list), one undo step.
+    const PlateId p1 = s.activePlateId();
+    const Vec2d cPos = s.findPlate(p2)->objects[1].placement.position;
+    EXPECT_EQ(s.moveToPlate({c}, p1), p1);
+    ASSERT_NE(s.find(c), nullptr);
+    EXPECT_EQ(s.find(c)->placement.position, cPos);
+    EXPECT_EQ(s.findPlate(p2)->objects.size(), 1u);
+    EXPECT_EQ(s.activePlateId(), p1);
+    s.undo();
+    EXPECT_EQ(s.find(c), nullptr);
+    EXPECT_EQ(s.findPlate(p2)->objects.size(), 2u);
+}
+
+TEST(ScenePlates, MotionPerPlate)
+{
+    Scene s(kPlate);
+    const PlateId p1 = s.activePlateId();
+    ResinProfile resin = genericMono4KResin();
+    PlateMotion m = motionOf(resin);
+    m.values[8] = 1.0; // normalLiftSpeedMmS
+    s.setPlateMotion(m);
+    const PlateId p2 = s.addPlate();
+    ASSERT_TRUE(s.plateMotion()); // copied from the active plate
+    s.setPlateMotion(std::nullopt);
+    EXPECT_FALSE(s.plateMotion());
+    s.setActivePlate(p1);
+    ASSERT_TRUE(s.plateMotion());
+    EXPECT_DOUBLE_EQ(withMotion(resin, *s.plateMotion()).normalLiftSpeedMmS, 1.0);
+    EXPECT_NE(p2, p1);
+}
+
+TEST(ScenePlates, ReplaceAllWithPlates)
+{
+    Scene s(kPlate);
+    std::vector<Plate> plates(2);
+    plates[0].name = "A";
+    plates[1].name = "B";
+    SceneObject o;
+    o.mesh = box(10, 10, 10);
+    o.name = "x";
+    plates[1].objects.push_back(o);
+    plates[1].objects.push_back(o);
+    s.replaceAll(std::move(plates), 1);
+    EXPECT_EQ(s.findPlate(s.activePlateId())->name, "B");
+    ASSERT_EQ(s.objects().size(), 2u);
+    EXPECT_NE(s.objects()[0].id, s.objects()[1].id);
+    EXPECT_FALSE(s.canUndo());
+}
+
+TEST(Scene, SetPlacementsIsOneUndoStep)
+{
+    Scene scene(kPlate);
+    const auto mesh = std::make_shared<const Mesh>(resintinker::test::makeBox({0, 0, 0}, {10, 10, 10}));
+    const ObjectId a = scene.add(mesh, "a", ModelUnit::Millimeter, 5.0);
+    const ObjectId b = scene.add(mesh, "b", ModelUnit::Millimeter, 5.0);
+    Placement pa = scene.find(a)->placement;
+    Placement pb = scene.find(b)->placement;
+    pa.rotationDeg = {90, 0, 0};
+    pb.rotationDeg = {0, 90, 0};
+    EXPECT_TRUE(scene.setPlacements({{a, pa}, {b, pb}, {9999, pa}}));
+    EXPECT_EQ(scene.find(a)->placement.rotationDeg, (Vec3d{90, 0, 0}));
+    EXPECT_EQ(scene.find(b)->placement.rotationDeg, (Vec3d{0, 90, 0}));
+    scene.undo();
+    EXPECT_EQ(scene.find(a)->placement.rotationDeg, (Vec3d{}));
+    EXPECT_EQ(scene.find(b)->placement.rotationDeg, (Vec3d{}));
+    EXPECT_FALSE(scene.setPlacements({}));
+}

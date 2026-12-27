@@ -16,6 +16,7 @@ ApplicationWindow {
     // Set by main(): version, qtVersion, source, notices (Help → About).
     property var appInfo: ({})
     property string mode: "transform"
+    onModeChanged: if (mode !== "transform") Transform.setPlaceOnFace(false)
     Binding { target: Supports; property: "active"; value: window.mode === "supports" && !window.homeVisible }
     Binding { target: Hollow; property: "active"; value: window.mode === "hollow" && !window.homeVisible }
     // Choosing a mode (button or shortcut) leaves the Home screen.
@@ -139,10 +140,18 @@ ApplicationWindow {
         onActivated: Transform.toggleGizmo(3)
     }
     Shortcut {
-        // Only while a gizmo is active; otherwise Esc clears the selection.
+        sequence: "L"
+        enabled: window.mode === "transform"
+        onActivated: Transform.togglePlaceOnFace()
+    }
+    Shortcut {
+        // Only while a gizmo or Place on face is active; otherwise Esc clears the selection.
         sequence: "Esc"
-        enabled: window.mode === "transform" && Transform.gizmoMode !== 0
-        onActivated: Transform.gizmoMode = 0
+        enabled: window.mode === "transform" && (Transform.gizmoMode !== 0 || Transform.placeOnFace)
+        onActivated: {
+            Transform.gizmoMode = 0
+            Transform.setPlaceOnFace(false)
+        }
     }
 
     Action {
@@ -573,6 +582,19 @@ ApplicationWindow {
                 layerPreview: layerPreview // the SpaceMouse pans and zooms it while it is shown
                 anchors.fill: parent
                 focus: true
+                // Right click on a model: its context menu (add-multiple-plates: Move to plate).
+                onContextMenuRequested: (objectId, pos) => {
+                    viewportMenu.x = pos.x
+                    viewportMenu.y = pos.y
+                    viewportMenu.open()
+                }
+                Menu {
+                    id: viewportMenu
+                    objectName: "viewportMenu"
+                    MoveToPlateMenu { objectName: "viewportMoveMenu" }
+                    MenuItem { action: duplicateAction }
+                    MenuItem { action: deleteAction }
+                }
                 Keys.onEscapePressed: Scene.clearSelection()
             }
             Connections {

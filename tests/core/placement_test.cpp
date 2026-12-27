@@ -127,6 +127,43 @@ TEST(Placement, FullTurnReturnsToZero)
     EXPECT_FALSE(p.hasDelta());
 }
 
+TEST(Placement, QuickRotationsKeepNaturalAngles)
+{
+    Placement p;
+    p.rotateAboutPlateAxis(1, -90);
+    expectVecNear(p.rotationDeg, {0, -90, 0});
+    p.rotateAboutPlateAxis(1, -90); // not X 180, Y 0, Z 180
+    expectVecNear(p.rotationDeg, {0, 180, 0});
+    p.rotateAboutPlateAxis(1, -90);
+    expectVecNear(p.rotationDeg, {0, 90, 0});
+    p.rotateAboutPlateAxis(1, -90);
+    expectVecNear(p.rotationDeg, {0, 0, 0});
+
+    Placement q;
+    q.rotateAboutPlateAxis(0, 45);
+    q.rotateAboutPlateAxis(1, 90); // gimbal lock: X stays 45
+    expectVecNear(q.rotationDeg, {45, 90, 0});
+    q.rotateAboutPlateAxis(2, 45);
+    expectVecNear(q.rotationDeg, {45, 90, 45});
+}
+
+TEST(Euler, NearSolutionIsTheSameRotation)
+{
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> ang(-180.0, 180.0);
+    for (int i = 0; i < 1000; ++i) {
+        const Mat3d r = rotationFromEuler({ang(rng), ang(rng), ang(rng)});
+        const Vec3d near{ang(rng), ang(rng), ang(rng)};
+        EXPECT_TRUE(approxEqual(rotationFromEuler(eulerFromRotation(r, near)), r, 1e-9));
+    }
+    for (double y : {90.0, -90.0}) {
+        const Mat3d r = rotationFromEuler({30, y, 40});
+        const Vec3d e = eulerFromRotation(r, {30, 0, 0});
+        EXPECT_NEAR(e.x, 30.0, 1e-9);
+        EXPECT_TRUE(approxEqual(rotationFromEuler(e), r, 1e-9));
+    }
+}
+
 TEST(Placement, SolveCentersFootprintAndRestsOnPlate)
 {
     const auto box = boxPositions({0, 0, 0}, {10, 20, 30});
@@ -203,12 +240,55 @@ TEST(Placement, ClampLimitsValues)
 {
     Placement p;
     p.scale = {0.0, 1000.0, std::nan("")};
-    p.elevation = -4;
+    p.elevation = -4; // sunk: kept
     p.rotationDeg = {370, -190, 0};
     p.clamp();
     EXPECT_EQ(p.scale, (Vec3d{Placement::kMinScale, Placement::kMaxScale, 1.0}));
+    EXPECT_EQ(p.elevation, -4.0);
+    p.elevation = std::nan("");
+    p.clamp();
     EXPECT_EQ(p.elevation, 0.0);
     expectVecNear(p.rotationDeg, {10, 170, 0});
+}
+
+TEST(Placement, PutDownTurnsTheFaceNormalDown)
+{
+    const auto box = boxPositions({0, 0, 0}, {10, 20, 30});
+    Placement p;
+    p.rotationDeg = {20, -35, 50};
+    p.scale = {1.0, 2.0, 0.5}; // non-uniform scale after the rotation must not tilt the result
+    p.keepOnPlate = true;
+    const Vec3d face{1, 0, 0}; // the +X side of the box in mesh coordinates
+    p.putDown(face);
+    const Mat3d l = linearPart(p);
+    const Vec3d nw = normalize(l.inverse().transposed() * face);
+    EXPECT_NEAR(nw.z, -1.0, 1e-9);
+    // That side is now the lowest: all of its corners are at the bottom of the bounds.
+    const WorldTransform w = solvePlacement(p, box);
+    const Vec3d c1 = l * Vec3d{10, 0, 0} + w.translation;
+    const Vec3d c2 = l * Vec3d{10, 20, 30} + w.translation;
+    EXPECT_NEAR(c1.z, 0.0, 1e-6);
+    EXPECT_NEAR(c2.z, 0.0, 1e-6);
+    // Already down, and the opposite direction (180°).
+    Placement q;
+    q.putDown({0, 0, -1});
+    EXPECT_EQ(q.rotationDeg, (Vec3d{}));
+    q.putDown({0, 0, 1});
+    EXPECT_NEAR(normalize(linearPart(q).inverse().transposed() * Vec3d{0, 0, 1}).z, -1.0, 1e-9);
+}
+
+TEST(Placement, SunkModelIsNotOutsideTheVolume)
+{
+    const auto box = boxPositions({0, 0, 0}, {10, 10, 10});
+    Placement p;
+    p.keepOnPlate = false;
+    p.elevation = -2;
+    const WorldTransform w = solvePlacement(p, box);
+    EXPECT_NEAR(w.bounds.min.z, -2.0, 1e-9);
+    const BuildVolume volume{100, 100, 100};
+    EXPECT_EQ(volumeViolations(w.bounds, volume), unsigned(kInsideVolume));
+    p.elevation = -12; // entirely below
+    EXPECT_NE(volumeViolations(solvePlacement(p, box).bounds, volume) & kBelowPlate, 0u);
 }
 
 TEST(Bounds, MatchesNaiveReferenceOnLargeMesh)

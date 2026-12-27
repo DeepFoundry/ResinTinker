@@ -24,7 +24,7 @@ class QIODevice;
 
 namespace resintinker::project {
 
-inline constexpr int kFormatVersion = 1;
+inline constexpr int kFormatVersion = 2; // 2: plates (add-multiple-plates); 1 is read as one plate
 inline constexpr int kChecksumVersion = 1;
 inline constexpr const char* kProjectEntry = "project.json";
 // Optional preview of the models as placed (PNG), for the Home screen.
@@ -38,6 +38,7 @@ struct ProjectSummary
     QString resin;
     double printSeconds = -1; // -1: no current slice when saved
     int layers = -1;
+    int plates = -1; // -1: unknown (version 1 projects: one plate)
     bool operator==(const ProjectSummary&) const = default;
 };
 
@@ -60,6 +61,15 @@ struct ModelRecord
     core::Placement placement;
     std::shared_ptr<const core::SupportSet> supports; // null: none
     std::shared_ptr<const core::HollowState> hollow;  // null: solid, no drain holes
+    bool hidden = false;                              // not drawn or sliced; "hidden": true when set
+};
+
+struct PlateRecord
+{
+    QString name;
+    core::SupportPlate supportPlate;
+    std::optional<core::PlateMotion> motion; // own lift and speed; none: the resin's
+    std::vector<ModelRecord> models;
 };
 
 struct ProfileRecord
@@ -74,11 +84,11 @@ struct ProfileRecord
 struct ProjectDoc
 {
     std::vector<SourceRecord> sources;
-    std::vector<ModelRecord> models;
+    std::vector<PlateRecord> plates{PlateRecord{}}; // never empty after fromJson
+    int activePlate = 0;                            // index into plates
     ProfileRecord printer;
     ProfileRecord resin;         // the effective values (stored profile + unsaved edits)
     QString resinStoredChecksum; // checksum of the resin profile as stored, without the unsaved edits
-    core::SupportPlate supportPlate;
     QJsonObject camera;   // opaque to this library
     QString originalPath; // recovery copies: the project file the session belongs to
     QString appVersion;
@@ -96,6 +106,9 @@ QJsonObject hollowToJson(const core::HollowState& state);
 bool hollowFromJson(const QJsonObject& o, core::HollowState& state);
 QJsonObject supportPlateToJson(const core::SupportPlate& p);
 core::SupportPlate supportPlateFromJson(const QJsonObject& o);
+QJsonObject motionToJson(const core::PlateMotion& m);
+// Keys missing in `o` keep the values of `base`.
+core::PlateMotion motionFromJson(const QJsonObject& o, const core::PlateMotion& base);
 bool placementFromJson(const QJsonObject& o, core::Placement& p);
 
 struct EmbeddedFile

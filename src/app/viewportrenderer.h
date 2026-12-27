@@ -75,6 +75,7 @@ private:
     };
     std::unordered_map<const resintinker::core::Mesh*, GpuMesh> m_gpuMeshes;
     std::vector<RenderItem> m_items;
+    std::vector<std::shared_ptr<const resintinker::core::Mesh>> m_keptMeshes;
     quint64 m_itemsGeneration = 0;
     std::unique_ptr<QRhiBuffer> m_meshUbuf; // one slot per model
     std::unique_ptr<QRhiShaderResourceBindings> m_meshSrb;

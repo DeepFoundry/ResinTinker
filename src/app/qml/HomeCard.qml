@@ -32,7 +32,8 @@ Item {
             lines.push(qsTr("Size: %1").arg(d.size))
         if (card.isProject) {
             if (d.models >= 0)
-                lines.push(qsTr("%n model(s)", "", d.models))
+                lines.push(d.plates > 1 ? qsTr("%n model(s)", "", d.models) + " · " + qsTr("%n plate(s)", "", d.plates)
+                                        : qsTr("%n model(s)", "", d.models))
             if (d.missingModels > 0)
                 lines.push(qsTr("⚠ %n missing model(s)", "", d.missingModels))
             if (d.printer)

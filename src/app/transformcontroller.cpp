@@ -1,10 +1,14 @@
 #include "transformcontroller.h"
 
+#include "resincontroller.h"
 #include "scenecontroller.h"
 
+#include <QElapsedTimer>
+#include <QFutureWatcher>
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <QStringList>
+#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -65,6 +69,13 @@ void TransformController::refresh()
 {
     SceneController* scene = SceneController::instance();
     const core::ObjectId id = scene ? scene->singleSelection() : 0;
+    if (m_placeOnFace && id != m_id) {
+        // Place on face works on one model: another selection leaves the tool.
+        m_placeOnFace = false;
+        m_hovered = -1;
+        m_worldFaces.clear();
+        emit facesChanged();
+    }
     const core::SceneObject* object = id ? scene->scene().find(id) : nullptr;
     if (m_dragging && id != m_id) {
         // The edited model went away (undo, delete, selection change): the drag ends where it is.
@@ -84,7 +95,9 @@ void TransformController::refresh()
         m_anchorLocal = {mc.x, mc.y, mc.z};
         m_violations = core::volumeViolations(m_world.bounds, scene->scene().volume());
     }
+    updateWorldFaces();
     emit placementChanged();
+    emit placeOnFaceChanged();
 }
 
 double TransformController::worldSize(int axis) const
@@ -163,7 +176,7 @@ void TransformController::setPosition(int axis, double mm)
             emit placementChanged();
             return;
         }
-        p.elevation = mm;
+        p.elevation = std::max(mm, minZ()); // sunk at most to one layer above the bottom
     }
     commit(p, key("pos", axis));
 }
@@ -216,6 +229,9 @@ void TransformController::rotateStep(int axis, int sign)
 void TransformController::setGizmoMode(int mode)
 {
     mode = std::clamp(mode, 0, 3);
+    if (mode != 0 && m_placeOnFace) {
+        setPlaceOnFace(false); // one tool at a time
+    }
     if (mode != m_gizmoMode) {
         if (m_dragging) {
             cancelDrag();
@@ -261,7 +277,7 @@ void TransformController::dragMove(core::Vec3d delta)
     p.position.x += delta.x;
     p.position.y += delta.y;
     if (!p.keepOnPlate) {
-        p.elevation = m_dragStart.elevation + delta.z;
+        p.elevation = std::max(m_dragStart.elevation + delta.z, minZ());
     }
     sendDrag(m_id, p, m_dragKey);
 }
@@ -401,4 +417,289 @@ void TransformController::reset()
     core::Placement p = placement();
     p.reset();
     commit(p);
+}
+
+// --- Place on face, Lay flat, sinking ----------------------------------------------------------------------
+
+double TransformController::minZ() const
+{
+    if (!hasModel()) {
+        return 0.0;
+    }
+    const ResinController* resins = ResinController::instance();
+    const double layer = resins ? resins->effective().layerHeightMm : 0.05;
+    return -std::max(0.0, worldSize(2) - layer);
+}
+
+double TransformController::sunkDepth() const
+{
+    return hasModel() && !placement().keepOnPlate && placement().elevation < -1e-9 ? -placement().elevation : 0.0;
+}
+
+const TransformController::FacesEntry* TransformController::facesFor(const std::shared_ptr<const core::Mesh>& mesh)
+{
+    if (!mesh) {
+        return nullptr;
+    }
+    if (const auto it = m_faces.find(mesh.get()); it != m_faces.end() && it->second.mesh.lock() == mesh) {
+        return &it->second;
+    }
+    std::erase_if(m_faces, [](const auto& entry) { return entry.second.mesh.expired(); });
+    FacesEntry& entry = m_faces[mesh.get()];
+    entry = FacesEntry{};
+    entry.mesh = mesh;
+    const core::Mesh* key = mesh.get();
+    const std::weak_ptr<const core::Mesh> weak = mesh;
+    using Result = std::pair<std::shared_ptr<const core::RestingFaces>, double>;
+    auto* watcher = new QFutureWatcher<Result>(this);
+    connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, key, weak] {
+        Result result = watcher->result();
+        watcher->deleteLater();
+        const auto it = m_faces.find(key);
+        if (it == m_faces.end() || it->second.mesh.owner_before(weak) || weak.owner_before(it->second.mesh)) {
+            return; // the mesh went away meanwhile
+        }
+        onFacesComputed(key, std::move(result.first), result.second);
+    });
+    watcher->setFuture(QtConcurrent::run([mesh]() -> Result {
+        QElapsedTimer timer;
+        timer.start();
+        auto faces = std::make_shared<const core::RestingFaces>(core::restingFaces(mesh->positions()));
+        return {std::move(faces), double(timer.nsecsElapsed()) / 1e6};
+    }));
+    return &entry;
+}
+
+void TransformController::onFacesComputed(const core::Mesh* key, std::shared_ptr<const core::RestingFaces> faces,
+                                          double ms)
+{
+    FacesEntry& entry = m_faces[key];
+    const auto mesh = entry.mesh.lock();
+    if (!mesh || !faces) {
+        return;
+    }
+    // Overlay per face: a fan over its outline, lifted a little off the hull so it does not flicker.
+    const auto& b = mesh->bounds();
+    const double lift = 1e-3 * double(std::hypot(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z));
+    entry.overlays.clear();
+    for (const core::RestingFace& f : faces->faces) {
+        std::vector<float> pos;
+        const core::Vec3d off = f.normal * lift;
+        for (std::size_t i = 1; i + 1 < f.outline.size(); ++i) {
+            for (const core::Vec3d& v : {f.outline[0], f.outline[i], f.outline[i + 1]}) {
+                const core::Vec3d q = v + off;
+                pos.insert(pos.end(), {float(q.x), float(q.y), float(q.z)});
+            }
+        }
+        entry.overlays.push_back(std::make_shared<const core::Mesh>(std::move(pos)));
+    }
+    entry.faces = std::move(faces);
+    m_lastFacesMs = ms;
+    updateWorldFaces();
+    if (m_layFlatPending) {
+        layFlat();
+    }
+    emit placeOnFaceChanged();
+    emit facesChanged();
+}
+
+void TransformController::updateWorldFaces()
+{
+    m_worldFaces.clear();
+    SceneController* scene = SceneController::instance();
+    const core::SceneObject* object = scene && m_id ? scene->scene().find(m_id) : nullptr;
+    if (!m_placeOnFace || !object) {
+        return;
+    }
+    const FacesEntry* entry = facesFor(object->mesh);
+    if (!entry || !entry->faces) {
+        return;
+    }
+    const core::Mat3d normalMatrix = m_world.linear.inverse().transposed();
+    for (const core::RestingFace& f : entry->faces->faces) {
+        WorldFace w;
+        w.normal = core::normalize(normalMatrix * f.normal);
+        core::Vec3d sum{};
+        for (const core::Vec3d& v : f.outline) {
+            w.polygon.push_back(m_world.linear * v + m_world.translation);
+            sum = sum + w.polygon.back();
+        }
+        w.center = sum * (1.0 / double(std::max<std::size_t>(1, w.polygon.size())));
+        core::Vec3d area{};
+        for (std::size_t i = 0; i < w.polygon.size(); ++i) {
+            area = area + core::cross(w.polygon[i], w.polygon[(i + 1) % w.polygon.size()]);
+        }
+        w.area = 0.5 * std::abs(core::dot(area, w.normal));
+        m_worldFaces.push_back(std::move(w));
+    }
+}
+
+int TransformController::faceAt(core::Vec3d origin, core::Vec3d dir) const
+{
+    int best = -1;
+    double bestT = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < m_worldFaces.size(); ++i) {
+        const WorldFace& f = m_worldFaces[i];
+        const double denom = core::dot(f.normal, dir);
+        if (denom >= 0.0 || f.polygon.size() < 3) {
+            continue; // seen from behind
+        }
+        const double t = core::dot(f.normal, f.polygon[0] - origin) / denom;
+        if (!(t > 0.0) || t >= bestT) {
+            continue;
+        }
+        const core::Vec3d hit = origin + dir * t;
+        bool inside = true;
+        for (std::size_t k = 0; k < f.polygon.size() && inside; ++k) {
+            const core::Vec3d a = f.polygon[k];
+            const core::Vec3d b = f.polygon[(k + 1) % f.polygon.size()];
+            inside = core::dot(core::cross(b - a, hit - a), f.normal) >= 0.0;
+        }
+        if (inside) {
+            best = int(i);
+            bestT = t;
+        }
+    }
+    return best;
+}
+
+void TransformController::setPlaceOnFace(bool on)
+{
+    on = on && hasModel();
+    if (on == m_placeOnFace) {
+        emit placeOnFaceChanged();
+        return;
+    }
+    if (on) {
+        setGizmoMode(0);
+    }
+    m_placeOnFace = on;
+    m_hovered = -1;
+    updateWorldFaces(); // starts computing the faces when needed
+    emit placeOnFaceChanged();
+    emit facesChanged();
+}
+
+QString TransformController::placeOnFaceStatus() const
+{
+    if (!m_placeOnFace) {
+        return {};
+    }
+    if (!facesReady()) {
+        return tr("Finding flat faces…");
+    }
+    if (m_worldFaces.empty()) {
+        return tr("No flat face to rest on");
+    }
+    return tr("Click a highlighted face to put it on the plate · Esc leaves");
+}
+
+bool TransformController::facesReady() const
+{
+    SceneController* scene = SceneController::instance();
+    const core::SceneObject* object = scene && m_id ? scene->scene().find(m_id) : nullptr;
+    if (!object || !object->mesh) {
+        return false;
+    }
+    const auto it = m_faces.find(object->mesh.get());
+    return it != m_faces.end() && it->second.faces && it->second.mesh.lock() == object->mesh;
+}
+
+std::vector<TransformController::FaceDisplay> TransformController::faceDisplay() const
+{
+    std::vector<FaceDisplay> out;
+    SceneController* scene = SceneController::instance();
+    const core::SceneObject* object = scene && m_id ? scene->scene().find(m_id) : nullptr;
+    if (!m_placeOnFace || !object || !facesReady()) {
+        return out;
+    }
+    const FacesEntry& entry = m_faces.at(object->mesh.get());
+    for (std::size_t i = 0; i < entry.overlays.size(); ++i) {
+        out.push_back({entry.overlays[i], int(i) == m_hovered});
+    }
+    return out;
+}
+
+bool TransformController::hoverFace(core::Vec3d origin, core::Vec3d dir)
+{
+    if (!m_placeOnFace) {
+        return false;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    const int face = faceAt(origin, dir);
+    m_lastHoverMs = double(timer.nsecsElapsed()) / 1e6;
+    if (face == m_hovered) {
+        return false;
+    }
+    m_hovered = face;
+    emit facesChanged();
+    return true;
+}
+
+bool TransformController::clickFace(core::Vec3d origin, core::Vec3d dir)
+{
+    SceneController* scene = SceneController::instance();
+    const core::SceneObject* object = scene && m_id ? scene->scene().find(m_id) : nullptr;
+    const int face = m_placeOnFace ? faceAt(origin, dir) : -1;
+    if (!object || face < 0 || !facesReady()) {
+        return false;
+    }
+    const core::RestingFace& f = m_faces.at(object->mesh.get()).faces->faces[std::size_t(face)];
+    core::Placement p = placement();
+    p.putDown(f.normal);
+    p.keepOnPlate = true;
+    setPlaceOnFace(false);
+    commit(p);
+    return true;
+}
+
+bool TransformController::canLayFlat() const
+{
+    const SceneController* scene = SceneController::instance();
+    return scene && scene->selectionCount() > 0;
+}
+
+void TransformController::layFlat()
+{
+    SceneController* scene = SceneController::instance();
+    if (!scene) {
+        return;
+    }
+    if (!m_layFlatPending) {
+        m_layFlatIds = scene->scene().selection();
+    }
+    bool pending = false;
+    std::vector<std::pair<core::ObjectId, core::Placement>> placements;
+    for (const core::ObjectId id : m_layFlatIds) {
+        const core::SceneObject* object = scene->scene().find(id);
+        if (!object) {
+            continue; // deleted meanwhile
+        }
+        const FacesEntry* entry = facesFor(object->mesh);
+        if (!entry || !entry->faces) {
+            pending = true;
+            continue;
+        }
+        if (entry->faces->faces.empty()) {
+            continue;
+        }
+        core::Placement p = object->placement;
+        p.putDown(entry->faces->faces.front().normal); // the largest stable face
+        p.keepOnPlate = true;
+        placements.emplace_back(id, p);
+    }
+    if (pending) {
+        if (!m_layFlatPending) {
+            m_layFlatPending = true;
+            emit placeOnFaceChanged();
+        }
+        return; // runs again when the faces are there
+    }
+    m_layFlatPending = false;
+    m_layFlatIds.clear();
+    emit placeOnFaceChanged();
+    if (!placements.empty()) {
+        scene->setPlacements(placements);
+    }
 }

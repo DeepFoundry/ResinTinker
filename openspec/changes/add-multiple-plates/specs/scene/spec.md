@@ -84,11 +84,31 @@ plates of up to 2 million triangles in total on the reference machine.
 The context menu of a model, in the Plates list and in the viewport, SHALL offer *Move to plate* with every other
 plate and *New plate*. It SHALL move the selected models (the clicked one when it is not selected) to that plate,
 keeping their placement, supports and hollowing, in one undo step; the active plate SHALL stay active. *New plate*
-SHALL first add a plate named as when adding one.
+SHALL first add a plate named as when adding one. Dragging a model row onto another plate's row, or onto the
+add-plate button for a new plate, SHALL do the same move, for models of the active plate (the selection when the row
+is selected) and of inactive plates (that model) alike; the active plate SHALL stay active. The target under the
+cursor SHALL be highlighted; a drop on the model's own plate or elsewhere SHALL change nothing. While the cursor is
+near the top or bottom edge of the list during a drag, the list SHALL scroll.
 
 #### Scenario: Move keeps the position
 - **WHEN** the user moves a model at X 20, Y −10 from Plate 1 to Plate 2 and makes Plate 2 active
 - **THEN** the model is on Plate 2 at X 20, Y −10 with its supports, and it is no longer on Plate 1
+
+#### Scenario: Drag a model to another plate
+- **WHEN** the user drags the selected model's row from Plate 1 onto the "Plate 2" row and releases it
+- **THEN** the model is on Plate 2 at the same position, Plate 1 stays active, and `Ctrl+Z` brings it back
+
+#### Scenario: Drag from an inactive plate
+- **WHEN** Plate 2 was just added (active, empty) and the user drags a model row of Plate 1 onto the "Plate 2" row
+- **THEN** the model is on Plate 2 at the same position and Plate 2 stays active
+
+#### Scenario: Scroll while dragging
+- **WHEN** the plate list is longer than its area and the user holds a dragged row near its bottom edge
+- **THEN** the list scrolls down until the end, and releasing over a plate row moves the model there
+
+#### Scenario: Drag to a new plate
+- **WHEN** the user drags a model row onto the add-plate button
+- **THEN** a new plate holds the model, and one undo removes the plate and brings the model back
 
 #### Scenario: Move to a new plate
 - **WHEN** two models are selected and the user picks *Move to plate → New plate*
@@ -110,3 +130,22 @@ names need not be unique.
 #### Scenario: Empty name
 - **WHEN** the user clears the name field and presses Enter
 - **THEN** the previous name stays
+
+### Requirement: Hide models
+Each model row in the Plates list, of the active plate and of the other plates, SHALL have an eye button next to Delete that hides or shows the model. A hidden model SHALL keep its place on its plate and in the list (its name struck through and dimmed) but SHALL NOT be drawn, picked in the viewport, sliced, exported, checked (build volume, islands) or used for support placement; its supports and drain holes SHALL be hidden and left out with it. Hiding SHALL remove the model from the selection and Select all SHALL skip hidden models. Hiding and showing SHALL be one undo step each and mark the project modified; the hidden state SHALL be saved in the project (an older build opens such a project with the model shown). A plate whose models are all hidden SHALL slice to nothing ("all models are hidden") and Export all SHALL skip it; file names SHALL use the first shown model. While the active plate has hidden models, the Checks section of the Slice mode SHALL show a warning with their count, which the export confirmation lists and whose click opens the Transform mode; without hidden models the row is not shown.
+
+#### Scenario: Reprint part of a plate
+- **WHEN** two of five models failed in a print and the user hides the three good ones and slices
+- **THEN** the slice and the exported file contain only the two shown models with their supports
+
+#### Scenario: Show again
+- **WHEN** the user presses the eye of a hidden model
+- **THEN** the model is drawn again without a new vertex upload, and the slice is outdated
+
+#### Scenario: Undo
+- **WHEN** the user hides a model and presses Ctrl+Z
+- **THEN** the model is shown again
+
+#### Scenario: Warning before export
+- **WHEN** a model of the active plate is hidden and the user exports
+- **THEN** Checks shows "1 hidden model(s) on this plate: not sliced or exported" and the export asks for confirmation

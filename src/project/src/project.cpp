@@ -1,5 +1,7 @@
 #include "resintinker/project/project.hpp"
 
+#include <algorithm>
+
 #include "resintinker/settings/printerprofilestore.hpp"
 #include "resintinker/settings/resinprofilestore.hpp"
 
@@ -366,6 +368,30 @@ bool placementFromJson(const QJsonObject& o, core::Placement& p)
     return std::isfinite(p.position.x) && std::isfinite(p.position.y) && std::isfinite(p.elevation);
 }
 
+QJsonObject motionToJson(const core::PlateMotion& m)
+{
+    QJsonObject o;
+    const auto keys = core::plateMotionKeys();
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        o.insert(QLatin1String(keys[i]), m.values[i]);
+    }
+    return o;
+}
+
+core::PlateMotion motionFromJson(const QJsonObject& o, const core::PlateMotion& base)
+{
+    core::PlateMotion m = base;
+    const auto keys = core::plateMotionKeys();
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const core::ResinNumberField* f = core::findResinNumberField(keys[i]);
+        const QJsonValue v = o.value(QLatin1String(keys[i]));
+        if (v.isDouble() && f) {
+            m.values[i] = std::clamp(v.toDouble(), f->min, f->max);
+        }
+    }
+    return m;
+}
+
 QByteArray toJson(const ProjectDoc& doc)
 {
     QJsonObject sources;
@@ -383,26 +409,45 @@ QByteArray toJson(const ProjectDoc& doc)
         }
         sources.insert(s.key, o);
     }
-    QJsonArray models;
-    for (const ModelRecord& m : doc.models) {
-        QJsonObject o = placementToJson(m.placement);
-        o.insert(QStringLiteral("source"), m.source);
-        o.insert(QStringLiteral("name"), m.name);
-        if (m.supports && !m.supports->supports.empty()) {
-            o.insert(QStringLiteral("supports"), supportsToJson(*m.supports));
+    auto modelsJson = [](const std::vector<ModelRecord>& list) {
+        QJsonArray models;
+        for (const ModelRecord& m : list) {
+            QJsonObject o = placementToJson(m.placement);
+            o.insert(QStringLiteral("source"), m.source);
+            o.insert(QStringLiteral("name"), m.name);
+            if (m.supports && !m.supports->supports.empty()) {
+                o.insert(QStringLiteral("supports"), supportsToJson(*m.supports));
+            }
+            if (m.hollow &&
+                (m.hollow->enabled || !m.hollow->holes.empty() || m.hollow->infill != core::InfillSettings{})) {
+                o.insert(QStringLiteral("hollow"), hollowToJson(*m.hollow));
+            }
+            if (m.hidden) {
+                o.insert(QStringLiteral("hidden"), true);
+            }
+            models.push_back(o);
         }
-        if (m.hollow &&
-            (m.hollow->enabled || !m.hollow->holes.empty() || m.hollow->infill != core::InfillSettings{})) {
-            o.insert(QStringLiteral("hollow"), hollowToJson(*m.hollow));
+        return models;
+    };
+    QJsonArray plates;
+    for (std::size_t i = 0; i < doc.plates.size(); ++i) {
+        const PlateRecord& p = doc.plates[i];
+        QJsonObject o{{QStringLiteral("name"),
+                       p.name.isEmpty() ? QStringLiteral("Plate %1").arg(i + 1) : p.name},
+                      {QStringLiteral("supportPlate"), supportPlateToJson(p.supportPlate)},
+                      {QStringLiteral("models"), modelsJson(p.models)}};
+        if (p.motion) {
+            o.insert(QStringLiteral("motion"), motionToJson(*p.motion));
         }
-        models.push_back(o);
+        plates.push_back(o);
     }
     QJsonObject root{{QStringLiteral("format"), kFormatName},
                      {QStringLiteral("version"), kFormatVersion},
                      {QStringLiteral("checksumVersion"), doc.checksumVersion},
                      {QStringLiteral("app"), doc.appVersion},
                      {QStringLiteral("sources"), sources},
-                     {QStringLiteral("models"), models}};
+                     {QStringLiteral("plates"), plates},
+                     {QStringLiteral("activePlate"), doc.activePlate}};
     if (doc.printer.present()) {
         root.insert(QStringLiteral("printer"), profileToJson(doc.printer));
     }
@@ -411,7 +456,6 @@ QByteArray toJson(const ProjectDoc& doc)
         r.insert(QStringLiteral("storedChecksum"), doc.resinStoredChecksum);
         root.insert(QStringLiteral("resin"), r);
     }
-    root.insert(QStringLiteral("supportPlate"), supportPlateToJson(doc.supportPlate));
     if (!doc.camera.isEmpty()) {
         root.insert(QStringLiteral("camera"), doc.camera);
     }
@@ -419,6 +463,9 @@ QByteArray toJson(const ProjectDoc& doc)
         QJsonObject s;
         if (doc.summary.models >= 0) {
             s.insert(QStringLiteral("models"), doc.summary.models);
+        }
+        if (doc.summary.plates >= 0) {
+            s.insert(QStringLiteral("plates"), doc.summary.plates);
         }
         if (!doc.summary.printer.isEmpty()) {
             s.insert(QStringLiteral("printer"), doc.summary.printer);
@@ -440,8 +487,10 @@ QByteArray toJson(const ProjectDoc& doc)
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
-bool fromJson(const QByteArray& data, ProjectDoc& doc, QString* error)
+bool fromJson(const QByteArray& data, ProjectDoc& out, QString* error)
 {
+    // Parsed into a copy: on failure `out` is left as it was.
+    ProjectDoc doc;
     auto fail = [error](const QString& message) {
         if (error) {
             *error = message;
@@ -469,7 +518,6 @@ bool fromJson(const QByteArray& data, ProjectDoc& doc, QString* error)
                 .arg(version)
                 .arg(kFormatVersion));
     }
-    doc = ProjectDoc{};
     doc.appVersion = root.value(QStringLiteral("app")).toString();
     doc.checksumVersion = root.value(QStringLiteral("checksumVersion")).toInt(kChecksumVersion);
     const QJsonObject sources = root.value(QStringLiteral("sources")).toObject();
@@ -489,44 +537,81 @@ bool fromJson(const QByteArray& data, ProjectDoc& doc, QString* error)
         }
         doc.sources.push_back(std::move(s));
     }
-    const QJsonArray models = root.value(QStringLiteral("models")).toArray();
-    for (const QJsonValue& v : models) {
-        const QJsonObject o = v.toObject();
-        ModelRecord m;
-        m.source = o.value(QStringLiteral("source")).toString();
-        m.name = o.value(QStringLiteral("name")).toString();
-        if (!placementFromJson(o, m.placement)) {
-            return fail(QStringLiteral("model %1 has an invalid placement").arg(m.name));
-        }
-        if (!sources.contains(m.source)) {
-            return fail(QStringLiteral("model %1 refers to an unknown source").arg(m.name));
-        }
-        if (o.contains(QStringLiteral("supports"))) {
-            auto set = std::make_shared<core::SupportSet>();
-            if (!supportsFromJson(o.value(QStringLiteral("supports")).toObject(), *set)) {
-                return fail(QStringLiteral("model %1 has invalid supports").arg(m.name));
+    auto readModels = [&](const QJsonArray& models, std::vector<ModelRecord>& list) -> bool {
+        for (const QJsonValue& v : models) {
+            const QJsonObject o = v.toObject();
+            ModelRecord m;
+            m.source = o.value(QStringLiteral("source")).toString();
+            m.name = o.value(QStringLiteral("name")).toString();
+            m.hidden = o.value(QStringLiteral("hidden")).toBool(false);
+            if (!placementFromJson(o, m.placement)) {
+                return fail(QStringLiteral("model %1 has an invalid placement").arg(m.name));
             }
-            m.supports = std::move(set);
-        }
-        if (o.contains(QStringLiteral("hollow"))) {
-            auto state = std::make_shared<core::HollowState>();
-            if (!hollowFromJson(o.value(QStringLiteral("hollow")).toObject(), *state)) {
-                return fail(QStringLiteral("model %1 has invalid hollow settings").arg(m.name));
+            if (!sources.contains(m.source)) {
+                return fail(QStringLiteral("model %1 refers to an unknown source").arg(m.name));
             }
-            m.hollow = std::move(state);
+            if (o.contains(QStringLiteral("supports"))) {
+                auto set = std::make_shared<core::SupportSet>();
+                if (!supportsFromJson(o.value(QStringLiteral("supports")).toObject(), *set)) {
+                    return fail(QStringLiteral("model %1 has invalid supports").arg(m.name));
+                }
+                m.supports = std::move(set);
+            }
+            if (o.contains(QStringLiteral("hollow"))) {
+                auto state = std::make_shared<core::HollowState>();
+                if (!hollowFromJson(o.value(QStringLiteral("hollow")).toObject(), *state)) {
+                    return fail(QStringLiteral("model %1 has invalid hollow settings").arg(m.name));
+                }
+                m.hollow = std::move(state);
+            }
+            list.push_back(std::move(m));
         }
-        doc.models.push_back(std::move(m));
+        return true;
+    };
+    doc.plates.clear();
+    if (version < 2) {
+        PlateRecord p;
+        p.name = QStringLiteral("Plate 1");
+        p.supportPlate = supportPlateFromJson(root.value(QStringLiteral("supportPlate")).toObject());
+        if (!readModels(root.value(QStringLiteral("models")).toArray(), p.models)) {
+            return false;
+        }
+        doc.plates.push_back(std::move(p));
+    } else {
+        const core::PlateMotion defaults = core::motionOf(core::genericMono4KResin());
+        const QJsonArray plates = root.value(QStringLiteral("plates")).toArray();
+        for (const QJsonValue& v : plates) {
+            const QJsonObject o = v.toObject();
+            PlateRecord p;
+            p.name = o.value(QStringLiteral("name")).toString();
+            if (p.name.isEmpty()) {
+                p.name = QStringLiteral("Plate %1").arg(doc.plates.size() + 1);
+            }
+            p.supportPlate = supportPlateFromJson(o.value(QStringLiteral("supportPlate")).toObject());
+            if (o.contains(QStringLiteral("motion"))) {
+                p.motion = motionFromJson(o.value(QStringLiteral("motion")).toObject(), defaults);
+            }
+            if (!readModels(o.value(QStringLiteral("models")).toArray(), p.models)) {
+                return false;
+            }
+            doc.plates.push_back(std::move(p));
+        }
+        if (doc.plates.empty()) {
+            return fail(QStringLiteral("project.json has no plates"));
+        }
+        doc.activePlate =
+            std::clamp(root.value(QStringLiteral("activePlate")).toInt(0), 0, int(doc.plates.size()) - 1);
     }
     doc.printer = profileFromJson(root.value(QStringLiteral("printer")).toObject());
     const QJsonObject resin = root.value(QStringLiteral("resin")).toObject();
     doc.resin = profileFromJson(resin);
     doc.resinStoredChecksum = resin.value(QStringLiteral("storedChecksum")).toString();
-    doc.supportPlate = supportPlateFromJson(root.value(QStringLiteral("supportPlate")).toObject());
     doc.camera = root.value(QStringLiteral("camera")).toObject();
     doc.originalPath = root.value(QStringLiteral("originalPath")).toString();
     {
         const QJsonObject s = root.value(QStringLiteral("summary")).toObject();
         doc.summary.models = s.value(QStringLiteral("models")).toInt(-1);
+        doc.summary.plates = s.value(QStringLiteral("plates")).toInt(version < 2 ? 1 : -1);
         doc.summary.printer = s.value(QStringLiteral("printer")).toString();
         doc.summary.resin = s.value(QStringLiteral("resin")).toString();
         doc.summary.printSeconds = s.value(QStringLiteral("printSeconds")).toDouble(-1);
@@ -536,6 +621,7 @@ bool fromJson(const QByteArray& data, ProjectDoc& doc, QString* error)
             doc.summary.layers = -1;
         }
     }
+    out = std::move(doc);
     return true;
 }
 

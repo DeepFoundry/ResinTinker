@@ -313,6 +313,9 @@ std::size_t SupportController::othersKey() const
 {
     std::size_t seed = 0;
     for (const auto& o : m_scene->scene().objects()) {
+        if (o.hidden) {
+            continue; // placed() leaves hidden models out
+        }
         hashCombine(seed, std::hash<const void*>{}(o.mesh.get()));
         const core::Placement& p = o.placement;
         for (const auto& row : p.base.m) {
@@ -361,6 +364,9 @@ std::optional<std::vector<core::PlacedObject>> SupportController::placed(bool bl
     std::vector<core::PlacedObject> out;
     bool missing = false;
     for (const core::SceneObject& o : m_scene->scene().objects()) {
+        if (o.hidden) {
+            continue; // not printed: supports do not land on it, rays pass through
+        }
         if (!block && !m_bvhs.ready(o.mesh.get())) {
             missing = true;
             continue;
@@ -560,7 +566,7 @@ std::vector<SupportController::DisplayItem> SupportController::displayItems()
     if (any || m_active) {
         if (const auto all = placed()) {
             for (const core::SceneObject& o : objects) {
-                if (!o.supports || o.supports->supports.empty()) {
+                if (o.hidden || !o.supports || o.supports->supports.empty()) {
                     m_display.erase(o.id);
                     continue;
                 }
@@ -622,7 +628,7 @@ std::vector<std::shared_ptr<const core::Mesh>> SupportController::sliceMeshes(
     }
     const auto all = placed(true);
     for (const core::SceneObject& o : objects) {
-        if (!o.supports || o.supports->supports.empty()) {
+        if (o.hidden || !o.supports || o.supports->supports.empty()) {
             continue;
         }
         if (const Cache* c = geometry(o, *all, false)) {

@@ -169,3 +169,19 @@ TEST(PrusaIniResin, ReadsResinForgeExtensionLines)
     ASSERT_EQ(r.resins.size(), 1u) << r.error;
     EXPECT_EQ(r.resins[0].profile, p);
 }
+
+TEST(ResinProfile, PlateMotionKeysAndApply)
+{
+    for (const char* key : plateMotionKeys()) {
+        EXPECT_NE(findResinNumberField(key), nullptr) << key;
+    }
+    EXPECT_TRUE(isPlateMotionKey("normalLiftSpeedMmS"));
+    EXPECT_FALSE(isPlateMotionKey("normalExposureS"));
+    ResinProfile r = genericMono4KResin();
+    PlateMotion m = motionOf(r);
+    m.values[1] = 0.5; // bottomLiftSpeedMmS
+    const ResinProfile applied = withMotion(r, m);
+    EXPECT_DOUBLE_EQ(applied.bottomLiftSpeedMmS, 0.5);
+    EXPECT_DOUBLE_EQ(applied.normalExposureS, r.normalExposureS);
+    EXPECT_EQ(motionOf(applied), m);
+}

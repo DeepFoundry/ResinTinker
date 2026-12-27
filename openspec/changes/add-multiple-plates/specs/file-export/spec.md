@@ -33,8 +33,9 @@ lift and own lift and speed, run the checks on each slice, and write one file pe
 When files with these names exist, it SHALL ask once before replacing them. It SHALL show progress ("Plate 2 of 3:
 slicing" / "writing"), keep the app responsive, and be cancellable: a cancel stops at once, removes the file being
 written and keeps the files already written. Plates without models SHALL be skipped. At the end it SHALL report every
-written file with its size and, per plate, the checks that warned; warnings SHALL NOT stop the export. The active
-plate and its shown slice SHALL stay as they were.
+written file with its size, the skipped plates and, per plate, the checks that warned; warnings SHALL NOT stop the
+export. While it runs, a progress window SHALL block editing; each plate is sliced as the active plate in turn, and
+at the end (or on cancel) the plate that was active before SHALL be active again.
 
 #### Scenario: Two plates
 - **WHEN** the project has "Plate 1" with the mug and "Brackets" with a bracket, and the user picks a folder

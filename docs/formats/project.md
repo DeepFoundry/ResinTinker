@@ -12,7 +12,7 @@ A ZIP archive (written with miniz, ZIP64 when needed) containing:
 ```json
 {
   "format": "resintinker-project",
-  "version": 1,
+  "version": 2,
   "checksumVersion": 1,
   "app": "ResinTinker 0.1.0",
   "sources": {
@@ -20,17 +20,22 @@ A ZIP archive (written with miniz, ZIP64 when needed) containing:
             "sha256": "…", "size": 1234, "extension": "stl" },
     "m2": { "kind": "embedded", "entry": "models/3f9a….stl", "sha256": "3f9a…", "size": 999, "extension": "stl" }
   },
-  "models": [
+  "plates": [
+    { "name": "Plate 1",
+      "supportPlate": { "raft": true, "raftMerged": true, "raftThickness": 1, "raftMargin": 2, "raftChamfer": 1, "lift": 5 },
+      "motion": { "normalLiftSpeedMmS": 1, "…": "the 14 lift/retract fields; only when the plate has its own" },
+      "models": [
     { "source": "m1", "name": "mug.stl", "unit": "mm",
       "base": [1,0,0, 0,1,0, 0,0,1], "rotation": [0,0,30], "scale": [1,1,1],
       "position": [12.5, -7], "elevation": 6, "keepOnPlate": false,
       "supports": { "nextId": 3, "changedAfterSupports": false, "items": [
         { "id": 1, "kind": "column", "a": { "p": [x,y,z], "n": [x,y,z] }, "params": { "contactDiameter": 0.35, … } },
         { "id": 2, "kind": "bridge", "a": { … }, "b": { … }, "params": { … } } ] } }
+      ] }
   ],
+  "activePlate": 0,
   "printer": { "id": "builtin:…", "name": "…", "checksum": "…", "values": { "…printer profile JSON…" } },
   "resin": { "id": "user:…", "name": "…", "checksum": "…", "storedChecksum": "…", "values": { "…effective resin JSON…" } },
-  "supportPlate": { "raft": true, "raftMerged": true, "raftThickness": 1, "raftMargin": 2, "raftChamfer": 1, "lift": 5 },
   "camera": { "target": [x,y,z], "distance": 300, "orientation": [w,x,y,z], "pivot": [x,y,z] },
   "originalPath": "recovery copies only: the project file the session belongs to"
 }
@@ -39,6 +44,9 @@ A ZIP archive (written with miniz, ZIP64 when needed) containing:
 - `version` changes only for incompatible changes; newer versions are refused with a message, unknown keys are
   ignored (later features add their own top-level keys).
 - Sources are separate from models because duplicates share a mesh and a file.
+- Plates (version 2): each with its name, raft/lift settings (`supportPlate`), optional own lift and speed
+  (`motion`, resin field keys) and models; `activePlate` is an index. Version 1 had `models` and `supportPlate` at
+  the top level; it is read as one plate "Plate 1". `summary.plates` counts the plates.
 - Linked files are looked up relative to the project file's directory first, then by the absolute path; the
   SHA-256 detects files changed since saving.
 - Model placement: see `core::Placement` (`base` is the row-major 3×3 matrix of applied transforms; mesh

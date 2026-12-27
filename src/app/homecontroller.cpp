@@ -256,7 +256,12 @@ void HomeController::runJob(const Job& job) const
         QString error;
         if (!bytes.isEmpty() && c.open(bytes, &error)) {
             const project::ProjectSummary& s = c.doc().summary;
-            meta.insert(QStringLiteral("models"), s.models >= 0 ? s.models : int(c.doc().models.size()));
+            int modelCount = 0;
+            for (const project::PlateRecord& plate : c.doc().plates) {
+                modelCount += int(plate.models.size());
+            }
+            meta.insert(QStringLiteral("models"), s.models >= 0 ? s.models : modelCount);
+            meta.insert(QStringLiteral("plates"), int(c.doc().plates.size()));
             meta.insert(QStringLiteral("printer"), s.printer.isEmpty() ? c.doc().printer.name : s.printer);
             meta.insert(QStringLiteral("resin"), s.resin.isEmpty() ? c.doc().resin.name : s.resin);
             meta.insert(QStringLiteral("printSeconds"), s.printSeconds);
@@ -269,8 +274,10 @@ void HomeController::runJob(const Job& job) const
                 }
             }
             int missing = 0;
-            for (const project::ModelRecord& m : c.doc().models) {
-                missing += missingKeys.count(m.source) ? 1 : 0;
+            for (const project::PlateRecord& plate : c.doc().plates) {
+                for (const project::ModelRecord& m : plate.models) {
+                    missing += missingKeys.count(m.source) ? 1 : 0;
+                }
             }
             meta.insert(QStringLiteral("missingModels"), missing);
             if (auto thumb = c.read(QString::fromLatin1(project::kThumbnailEntry), &error)) {

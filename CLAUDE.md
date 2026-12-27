@@ -93,6 +93,17 @@ Development options of the app (also usable for automated checks):
   pixels, slider ticks, ▶ and `[`), SpaceMouse in the preview via a simulated state (slide pans, push zooms, twist
   ignored, 3D camera kept, button fits, switched off), click to Supports (island framed, islands shown at once), model
   beyond the edge ⚠ and click to Transform with it selected; exit 0/1.
+- `--self-test-plates <png>`: sphere given, `handle.stl` next to the screenshot added: plates (+ button, switch by a
+  row click, only the active plate selectable, switch time, no vertex upload), Move to plate keeps the position, drag
+  of a model row onto another plate's row and onto + (no move onto its own plate, undo), from an inactive plate,
+  edge scrolling, eye button hides/shows (not drawn or sliced, no upload, undo, inactive plate), undo
+  on another plate switches back, rename plate (double-click) and model (F2), empty name, raft/lift per plate, Own
+  lift and speed (copy, longer estimate, resin untouched, undo), Export all (files, skipped empty plate, report, GUI
+  running, cancel on the second plate), delete with confirmation + undo, viewport context menu, project round trip;
+  exit 0/1.
+- `--self-test-place <png>`: asymmetric sphere with a box: Place on face (L, faces time, hover time and pick, click puts
+  the face down keeping X/Y, one undo, Esc changes nothing and keeps the selection), Lay flat on two models (one undo),
+  sinking (−2 mm, no volume warning, note, Z limit = height − one layer), no vertex upload; exit 0/1.
 - `--self-test-support-editing <png>`: automatic island check (quiet period, sphere bottom island, supported, jump,
   min size, off), Apply to selected + undo, tip drag (one undo step, cancel), G move with Enter/Esc, overhang tint
   by pixels from below; exit 0/1.
@@ -141,7 +152,8 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
 
 - `src/core` — geometry, mesh, STL I/O, camera math. No Qt. Unit-tested in `tests/core`.
 - `src/input` — SpaceMouse abstraction (libspnav backend on Linux). Qt Core only.
-- `src/project` — project files (`.rtproj`): ZIP via miniz (fetched, pinned by hash), `project.json`, linked
+- `src/project` — project files (`.rtproj`, format version 2: `plates` + `activePlate`; version 1 read as one
+  plate): ZIP via miniz (fetched, pinned by hash), `project.json`, linked
   path resolution, profile checksums/diffs. Qt Core only. Tests in `tests/project`. App: `ProjectController`
   (QML `Project`: save/open/bundle workers, modified state, recent, profile warnings, recovery). Scene objects
   carry a `ModelSource` (path, SHA-256, embedded bytes); missing project models live in `SceneController`.
@@ -152,7 +164,11 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   The project was called ResinForge up to 0.1.0-alpha.5: `settings/legacy.hpp` copies its settings, profiles and
   recovery copy on the first start; `.rfproj`, the `resinforge-project` format and `resinforge.` INI lines are
   still read. Keep these until 1.0.
-- `src/core/scene.hpp` — models on the plate (ids, shared meshes, selection, snapshot undo/redo, bounds cache);
+- `src/core/scene.hpp` — plates (`SceneState{plates, active}`, `Plate{id, name, objects, settings (raft/lift),
+  motion}`) and their models (ids unique across plates, shared meshes, selection, snapshot undo/redo, bounds cache;
+  `SceneObject::hidden`: left out of drawing, picking, slicing, export, checks, supports and holes, `anyShown()`);
+  `objects()`/`plate()` and every operation act on the active plate; switching is `History::replaceCurrent` (no
+  step; undo restores the step's plate), `SceneState::sameContent` ignores the active plate;
   `layout.hpp` — free-spot search and row arrangement.
 - `src/core/printer.hpp` — printer profile (screen, build height, output format, unsupported resin options with the
   option used instead — everything about how the printer runs a resin lives here —, validation; `printerAdjusted` in
@@ -161,7 +177,9 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   import/export (printers and SLA materials). `src/settings/profilestore.hpp` — generic built-in + user JSON
   profile store (`printerprofilestore.hpp`, `resinprofilestore.hpp`). App: `PrinterController` (QML `Printers`),
   `ResinController` (QML `Resins`: effective = stored + pending edits), `qml/PrinterSelector.qml`,
-  `qml/PrinterManager.qml`, `qml/SlicePanel.qml`.
+  `qml/PrinterManager.qml`, `qml/SlicePanel.qml`. Per-plate lift and speed: `core::PlateMotion` (the 14
+  lift/retract resin fields, `plateMotionKeys`, `withMotion`) on `Plate::motion`; `SliceController::plateResin()` is
+  the resin a plate prints with (stats, export), `ownMotion`/`setMotionField` for the Slice panel.
 - `src/core/slicer.hpp` — slicing (world-space triangles, per-layer buckets, scanline nonzero winding, size
   compensation as a second pass over capsules around the outline segments merged with `LayerImage::maxOf`/`minusOf`, coverage
   AA, thread pool, stop token; `SliceObject::Role` Raft objects (a merged raft) cut back from models by `raftGapMm` for lift 0, bases kept);
@@ -190,7 +208,7 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   `<cache>/uvtools`, keeps 10), `src/app/externaltools.h` (UVtools locator, detached start), path in
   `Preferences.uvtoolsPath` (`tools/uvtoolsPath`, Preferences → External tools, `qml/ToolsPage.qml`).
 - `src/core/bvh.hpp` — BVH ray casts (cache per mesh, built in workers); `support.hpp` — supports (tips in mesh
-  coordinates on `SceneObject::supports`, plate raft/lift in `SceneState::plate`; lift 0 keeps the model on the plate, a merged raft keeps a gap in the slice), geometry (columns,
+  coordinates on `SceneObject::supports`, plate raft/lift in `Plate::settings` (per plate); lift 0 keeps the model on the plate, a merged raft keeps a gap in the slice), geometry (columns,
   model-to-model, bridges, raft with a signed chamfer, cross braces per model (`planBraces`/`buildBraces`, built with the raft); trees: trunk top stored apart from the contact point and shared with the main tip's cone end, branches with node depths,
   `planBranch` for E, steep flags), validity and picking by part; placement rules (`placeSupport`: trunk moved away
   from other supports' capsules and, for lift 0 with separate pads, from the models' raft-layer outline); `buildSupportChunk` + `buildRaft` for incremental
@@ -227,8 +245,13 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   job per hovered layer, lines drawn on top); `qml/ViewCube.qml` (Canvas from `viewBasis`, `turnView` animates
   `OrbitCamera::turnTo`).
 - `src/core/gizmo.hpp` — transform gizmo geometry, screen-space hit test and drag math (Qt-free).
-- `src/core/placement.hpp` — model placement (base matrix + editable rotation/scale/position), world bounds,
-  build volume check; `history.hpp` — snapshot undo/redo. The mesh is never modified by transforms.
+- `src/core/placement.hpp` — model placement (base matrix + editable rotation/scale/position; steps and gizmo turns
+  keep the closest equivalent Euler angles via `eulerFromRotation(r, near)`; negative elevation =
+  sunk, the slicer starts at the plate, the viewport cuts at z 0 via `RenderItem::sunk`; `putDown` turns a mesh
+  normal to −Z), world bounds, build volume check (`kBelowPlate` only when entirely below);
+  `hull.hpp` — quickhull and `restingFaces` (merged flat hull faces, stability, grid reduction + exact refinement for
+  large meshes) for Place on face (L) and Lay flat in `TransformController` (faces cache per mesh in a worker,
+  overlay `RenderItem` styles `PlaceFace`/`PlaceFaceHover`, `Scene::setPlacements` for one undo step); `history.hpp` — snapshot undo/redo. The mesh is never modified by transforms.
 - Home screen: `src/core/thumbnail.hpp` (CPU preview renderer, Qt-free); `src/app/previews.h` (placed meshes → PNG);
   `RecentList` (`src/app/recentlist.h`: `[{path, used}]` in `state/recentProjects` / `state/recentModels`, 30 each);
   `HomeController` (QML `Home`: cards, details, one preview worker, cache in `<cache>/home` keyed by SHA-1 of the
@@ -239,7 +262,12 @@ GitHub Actions, `.github/workflows/ci.yml`. All actions are pinned by commit SHA
   GPU time from RHI timestamps, enabled on the window in `main()`).
 - `src/app` — Qt Quick application, `QQuickRhiItem` viewport, shaders (octahedral face normals as a second vertex buffer from
   `core::packedVertexNormals`), QML. `SceneController` (QML `Scene`)
-  owns the scene, file loading and the model list; `TransformController` (QML `Transform`) edits the single selected
+  owns the scene, file loading, the model list of the active plate (`ModelListModel`) and the plate tree
+  (`PlateListModel`: plates, active, models of inactive plates; `setActivePlate`, `addPlate`, `removePlate`,
+  `renamePlate`/`renameModel`/`renameObject`, `moveToPlate`, `showObject`; missing models carry their plate id);
+  the viewport keeps GPU buffers of every plate's meshes (`m_keptMeshes`) and sends `contextMenuRequested` on a right
+  click on a model (`qml/MoveToPlateMenu.qml`); Export all plates: `SliceController::exportAllPlates` (switches,
+  slices and writes plate by plate with the normal jobs, restores the active plate); `TransformController` (QML `Transform`) edits the single selected
   model. QML singletons are created in `main()` and must not be default-constructible (QML would otherwise
   construct its own instance instead of calling `create()`). Common panel (right): `qml/ScenePanel.qml`; side panels collapse via `qml/SidePanel.qml`; mode panels (left):
   `qml/*Panel.qml`.

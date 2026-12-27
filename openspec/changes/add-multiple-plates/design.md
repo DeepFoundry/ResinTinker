@@ -47,28 +47,30 @@ when switching plates; export of all plates in the background.
 5. **Plates block:** a `PlateListModel` (name, model count, active) in `SceneController`; QML shows a `Repeater` of
    plate rows, each followed by its models' rows — the active plate's from `ModelListModel` (as today, with selection,
    markers, delete), the inactive plates' from a light per-plate list (names, markers, context menu, rename).
-   Rename: an in-place `TextField` on double-click / F2. Viewport context menu: the existing right-click menu in
-   Transform gets *Move to plate*.
+   Rename: an in-place `TextField` on double-click / F2. Viewport context menu: a right click without drag (no support/hollow
+   tool active) waits the double-click interval (a right double-click still resets the orbit center), then asks a
+   pick (`PickPurpose::Context`); on a model it selects it and emits `contextMenuRequested`; Main.qml
+   shows *Move to plate*, Duplicate and Delete.
 6. **Viewport and switching:** the renderer keeps GPU buffers per mesh. Switching hides the other plate's items; the
    buffers of meshes of any plate in the project are kept (released only when no plate uses the mesh), so a switch is
    an item list change, no vertex upload. Measured by `vertexUploads()` and a timed switch in the self-test.
 7. **Slicing:** `SliceController` slices `scene.objects()` (active plate) and the active plate's settings; switching
    changes the fingerprint, so the result becomes outdated and auto-slicing in the Slice mode slices again.
-8. **Export all plates:** a job in `SliceController` holding immutable snapshots of every non-empty plate (objects +
-   settings), the printer and resin, taken on the GUI thread when started. One worker thread runs per plate: slice
-   (existing `core::slice` with a stop token), find islands and compute the checks (the same functions as the Checks
-   section), write with the format writer to `<name>.part`, rename to the final name. Progress and the current plate
-   go to the GUI thread through queued calls; the shown result and the active plate are not touched. Cancel requests
-   stop and removes the `.part` file. Memory: one plate's result at a time.
-   The checks need scene data the Checks section reads from controllers (invalid and steep supports, volume); a pure
-   function `core::exportChecks(snapshot, result, islands)` is factored out of `SliceController::checks()` so both use it.
+8. **Export all plates:** a small state machine in `SliceController` over the plates with models: make the plate
+   active, slice it with the normal slice job (islands included, so the checks are those of the Checks section),
+   take `exportWarnings()`, write it with the normal export job (`QSaveFile`: a cancelled write leaves no file), go to
+   the next plate; at the end restore the plate that was active. A modal progress popup blocks editing meanwhile;
+   automatic slicing is paused (`scheduleAuto` returns while it runs). A plate whose current result matches is
+   written without slicing again. Rejected: snapshots sliced in a worker without switching — supports, their raft and
+   braces are built by `SupportController` from the active plate (incremental chunk caches on the GUI thread); doing
+   that for inactive plates would duplicate it. Switching costs no upload (decision 6), so the visible switch is cheap.
 9. **File names:** `fileBaseFor(plate)` = first model's base name, plus `_` + sanitized plate name when there is more
    than one plate; used by `suggestedFileName()` and the export-all job.
 10. **Project format 2:** `plates: [{name, supportPlate, models: [...]}]`, `activePlate`; a version 1 file becomes one
     plate "Plate 1". `summary.plates` added. Older builds refuse version 2 by their existing version check.
 
-**Threading:** switching, renaming, moving are O(objects) on the GUI thread. Export all slices and writes in a worker
-(each plate can take seconds); the GUI thread only receives progress.
+**Threading:** switching, renaming, moving are O(objects) on the GUI thread. Export all slices and writes with the
+existing worker jobs (each plate can take seconds); the GUI thread only switches plates and receives progress.
 
 **Performance targets:** switching plates ≤ 100 ms with 2 M triangles in total and no vertex upload (self-test logs
 the time and checks `vertexUploads()`); export all: per plate the slicing budget of `slicing` plus the write, no UI

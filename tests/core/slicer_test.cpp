@@ -82,6 +82,27 @@ TEST(Slicer, CubeLayersAndArea)
     EXPECT_NEAR(r->layerAreaMm2(0), 100.0, 0.1);
 }
 
+TEST(Slicer, SunkModelStartsAtThePlate)
+{
+    // A pyramid sunk 2 mm (base at z -2): the first layer is its section 2 mm above the base, nothing below.
+    SliceInput in = smallScreen(0.5, 1);
+    const core::Vec3 a{-5, -5, 0}, b{5, -5, 0}, c{5, 5, 0}, d{-5, 5, 0}, t{0, 0, 10};
+    const core::Vec3 tris[6][3] = {{a, c, b}, {a, d, c}, {a, b, t}, {b, c, t}, {c, d, t}, {d, a, t}};
+    std::vector<float> pos;
+    for (const auto& tri : tris) {
+        for (const auto& v : tri) {
+            pos.insert(pos.end(), {v.x, v.y, v.z});
+        }
+    }
+    add(in, share(core::Mesh{std::move(pos)}), {0, 0, -2});
+    const auto r = core::slice(in);
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->layers.size(), 16u); // 8 mm above the plate at 0.5 mm
+    // Layer 0 is cut at z 0.25 (base -2): half width 5 × (1 - 2.25 / 10) = 3.875 mm.
+    const double half = 5.0 * (1.0 - 2.25 / 10.0);
+    EXPECT_NEAR(r->layerAreaMm2(0), 4 * half * half, 1.0); // 0.1 mm pixels along a 15.5 mm outline
+}
+
 namespace {
 // Square pyramid: base 10 × 10 mm on the plate, apex at `top` (outward triangles).
 core::Mesh pyramid(float top)

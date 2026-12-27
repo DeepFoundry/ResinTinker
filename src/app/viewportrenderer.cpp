@@ -68,6 +68,9 @@ constexpr float kSupportActiveColor[4] = {1.00f, 0.82f, 0.38f, 1.0f};
 constexpr float kSupportSteepColor[4] = {0.85f, 0.30f, 0.80f, 1.0f};
 constexpr float kSupportInvalidColor[4] = {0.90f, 0.25f, 0.22f, 1.0f};
 constexpr float kSupportGhostColor[4] = {0.40f, 0.85f, 0.95f, 1.0f};
+constexpr float kPlaceFaceColor[4] = {0.30f, 0.80f, 0.45f, 1.0f};
+constexpr float kPlaceFaceHoverColor[4] = {1.00f, 0.72f, 0.20f, 1.0f};
+constexpr float kPlaceFaceAlpha = 0.55f;
 
 // Uniform block layouts (std140): mesh = mvp + modelView + color + info; flat = mvp.
 constexpr std::size_t kMaxIslandMarkers = 500;
@@ -191,10 +194,12 @@ void ViewportRenderer::ensureSlots(int count)
 
 void ViewportRenderer::syncMeshes()
 {
-    // Drop buffers of meshes no model uses any more; add entries (uploaded in render()) for new ones.
+    // Drop buffers of meshes no model on any plate uses any more; add entries (uploaded in render()) for new ones.
     std::erase_if(m_gpuMeshes, [this](const auto& entry) {
         return std::none_of(m_items.begin(), m_items.end(),
-                            [&](const RenderItem& it) { return it.mesh.get() == entry.first; });
+                            [&](const RenderItem& it) { return it.mesh.get() == entry.first; }) &&
+               std::none_of(m_keptMeshes.begin(), m_keptMeshes.end(),
+                            [&](const auto& m) { return m.get() == entry.first; });
     });
     for (const RenderItem& it : m_items) {
         if (it.mesh && !m_gpuMeshes.contains(it.mesh.get())) {
@@ -399,6 +404,7 @@ void ViewportRenderer::synchronize(QQuickRhiItem* rhiItem)
     }
     if (item->m_itemsGeneration != m_itemsGeneration) {
         m_items = item->m_items; // GUI thread is blocked during synchronize
+        m_keptMeshes = item->m_keptMeshes;
         m_itemsGeneration = item->m_itemsGeneration;
         syncMeshes();
         item->m_itemsTakenGeneration = m_itemsGeneration;
@@ -609,7 +615,9 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
     const QVector3D eye = viewInv.map(QVector3D(0, 0, 0));
     for (std::size_t i = 0; i < m_items.size(); ++i) {
         const RenderItem& it = m_items[i];
-        alphas[i] = it.overlay ? 1.0f : m_viewSettings.alpha(it.category);
+        alphas[i] = it.style == RenderItem::PlaceFace || it.style == RenderItem::PlaceFaceHover ? kPlaceFaceAlpha
+                    : it.overlay                                                                ? 1.0f
+                                                                                    : m_viewSettings.alpha(it.category);
         if (alphas[i] >= 1.0f) {
             opaque.push_back(i);
         } else if (alphas[i] > 0.0f) {
@@ -626,11 +634,18 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
     }
     // Layer range clip: models, supports and holes (not the raft); cut models show their inside as the cap.
     std::array<float, 4> clipBuf{};
+    // A sunk model is also cut at the plate (the part below is not printed).
     auto clipOf = [&](const RenderItem& it) -> const float* {
         const bool clipped = m_clip && it.category != core::ViewCategory::Raft &&
                              it.category != core::ViewCategory::Plate;
-        clipBuf = {clipped ? m_clip->first : 0.0f, clipped ? m_clip->second : 0.0f, clipped ? 1.0f : 0.0f,
-                   clipped && it.style == RenderItem::Model ? 1.0f : 0.0f};
+        const bool sunk = it.sunk && it.style == RenderItem::Model;
+        float low = clipped ? m_clip->first : -1e30f;
+        const float high = clipped ? m_clip->second : 1e30f;
+        if (sunk) {
+            low = std::max(low, 0.0f);
+        }
+        clipBuf = {low, high, clipped || sunk ? 1.0f : 0.0f,
+                   (clipped || sunk) && it.style == RenderItem::Model ? 1.0f : 0.0f};
         return clipBuf.data();
     };
     std::vector<std::size_t> pickable = opaque;
@@ -661,6 +676,12 @@ void ViewportRenderer::render(QRhiCommandBuffer* cb)
             break;
         case RenderItem::SupportGhost:
             color = kSupportGhostColor;
+            break;
+        case RenderItem::PlaceFace:
+            color = kPlaceFaceColor;
+            break;
+        case RenderItem::PlaceFaceHover:
+            color = kPlaceFaceHoverColor;
             break;
         case RenderItem::Model:
             break;

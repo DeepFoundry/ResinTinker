@@ -168,4 +168,39 @@ ResinProfile genericMono4KResin()
     return r;
 }
 
+namespace {
+constexpr std::array<const char*, 14> kMotionKeys = {
+    "bottomLiftHeightMm", "bottomLiftSpeedMmS",     "bottomLift2HeightMm",    "bottomLift2SpeedMmS",
+    "bottomRetractSpeedMmS", "bottomRetract2HeightMm", "bottomRetract2SpeedMmS", "normalLiftHeightMm",
+    "normalLiftSpeedMmS",  "normalLift2HeightMm",    "normalLift2SpeedMmS",    "retractSpeedMmS",
+    "normalRetract2HeightMm", "retract2SpeedMmS"};
+} // namespace
+
+std::span<const char* const> plateMotionKeys()
+{
+    return kMotionKeys;
+}
+
+bool isPlateMotionKey(std::string_view key)
+{
+    return std::any_of(kMotionKeys.begin(), kMotionKeys.end(), [&](const char* k) { return key == k; });
+}
+
+PlateMotion motionOf(const ResinProfile& resin)
+{
+    PlateMotion m;
+    for (std::size_t i = 0; i < kMotionKeys.size(); ++i) {
+        m.values[i] = findResinNumberField(kMotionKeys[i])->get(resin);
+    }
+    return m;
+}
+
+ResinProfile withMotion(ResinProfile resin, const PlateMotion& motion)
+{
+    for (std::size_t i = 0; i < kMotionKeys.size(); ++i) {
+        findResinNumberField(kMotionKeys[i])->set(resin, motion.values[i]);
+    }
+    return resin;
+}
+
 } // namespace resintinker::core
